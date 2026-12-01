@@ -134,7 +134,9 @@ public class MainActivity extends Activity {
         public void onResult(String hyp) {
             lastPartial = "";
             String t = field(hyp, "text");
-            if (!t.isEmpty()) js("jarvisVoice.result(" + JSONObject.quote(t) + ")");
+            if (t.isEmpty()) return;
+            android.util.Log.i("ear", "heard: " + t);
+            js("jarvisVoice.result(" + JSONObject.quote(t) + ")");
         }
         public void onFinalResult(String hyp) { onResult(hyp); }
         public void onError(Exception e) { voiceError(e); }

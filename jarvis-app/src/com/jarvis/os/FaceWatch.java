@@ -51,14 +51,21 @@ class FaceWatch {
         t.start();
         bg = new Handler(t.getLooper());
         ((CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE)).registerAvailabilityCallback(new CameraManager.AvailabilityCallback() {
-            public void onCameraAvailable(String id) { // e.g. privacy button turned off again
-                if (dev == null && reader == null) { failedAt = -1 << 30; if (wanted) open(); }
+            public void onCameraAvailable(String id) { // e.g. privacy button turned off again (not our own rest)
+                if (dev == null && reader == null && !resting) { failedAt = -1 << 30; if (wanted) open(); }
             }
         }, bg);
     }
 
-    void start() { bg.post(new Runnable() { public void run() { wanted = true; open(); } }); }
-    void stop()  { bg.post(new Runnable() { public void run() { wanted = false; close(); } }); }
+    void start() { bg.post(new Runnable() { public void run() { wanted = true; wake(); } }); }
+    void stop()  { bg.post(new Runnable() { public void run() { wanted = false; bg.removeCallbacks(probe); resting = false; close(); } }); }
+
+    // Nobody in front for a minute: the camera (and its driver, ~25% CPU) rests, looking for ~3 s every 10 s.
+    private static final long AWAY_MS = 60000, LOOK_MS = 3000, REST_MS = 10000;
+    private boolean resting;
+    private long openedAt, seenAt;
+    private final Runnable probe = new Runnable() { public void run() { resting = false; if (wanted) open(); } };
+    private void wake() { bg.removeCallbacks(probe); resting = false; seenAt = SystemClock.uptimeMillis(); open(); }
 
     @SuppressWarnings("MissingPermission") // MainActivity only starts this once CAMERA is granted
     private void open() {
@@ -92,6 +99,7 @@ class FaceWatch {
                 if (s.getWidth() >= 320 && (best == null || s.getWidth() * s.getHeight() < best.getWidth() * best.getHeight())) best = s;
             if (best == null) best = new Size(640, 480);
             Log.i("face", "camera " + id + " front=" + front + " orient=" + o + " " + best);
+            openedAt = SystemClock.uptimeMillis();
             reader = ImageReader.newInstance(best.getWidth(), best.getHeight(), ImageFormat.YUV_420_888, 2);
             reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 public void onImageAvailable(ImageReader r) { onImage(r); }
@@ -166,7 +174,13 @@ class FaceWatch {
                 PointF m = new PointF();
                 found[0].getMidPoint(m);
                 report(true, m.x / sw * 2 - 1, m.y / sh * 2 - 1);
-            } else report(false, 0, 0);
+                seenAt = now;
+            } else {
+                report(false, 0, 0);
+                if (now - seenAt > AWAY_MS && now - openedAt > LOOK_MS) { // nobody around: rest, then look again
+                    resting = true; close(); bg.postDelayed(probe, REST_MS);
+                }
+            }
         } catch (Exception e) {
             Log.w("face", "frame: " + e);
         } finally {

@@ -613,12 +613,13 @@ let last = performance.now(), fN = 0, fT = last;
 let lastDraw = 0;
 function frame(now){
   requestAnimationFrame(frame);
-  // Calm eyes draw at 30 fps (half the CPU/GPU on this 1 GB Echo); any motion goes back to full rate.
+  // Drawing the eyes was ~60% of the Echo's CPU: calm eyes draw at 20 fps, a napping screen at 6 fps;
+  // any motion (blink, glance, gesture, talking, listening) goes back to full rate.
   const busy = gest || S.mood === 'speaking' || S.mood === 'listening' || Math.abs(P.B) > .02 || Math.abs(V.lx) + Math.abs(V.ly) > 40;
-  if (!busy && now - lastDraw < 30) return;
+  if (!busy && now - lastDraw < (napping ? 160 : 45)) return;
   lastDraw = now;
-  const dt = Math.min((now - last) / 1000, 1/15); last = now;
-  const n = dt > 1/40 ? 2 : 1; // two half steps keep the stiff blink spring stable at 30 fps
+  const dt = Math.min((now - last) / 1000, .2); last = now;
+  const n = Math.ceil(dt * 40); // physics steps of at most 1/40 s keep the stiff blink spring stable at any frame rate
   for (let i = 0; i < n; i++) update(dt / n, now);
   draw(now);
   fN++; if (now - fT > 500) { $('#fps').textContent = Math.round(fN*1000/(now - fT)) + ' fps'; fN = 0; fT = now; }
