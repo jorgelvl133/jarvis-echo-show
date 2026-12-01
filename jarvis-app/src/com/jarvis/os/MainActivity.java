@@ -1,0 +1,412 @@
+package com.jarvis.os;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.location.Criteria;
+import android.location.Location;
+import android.location.LocationManager;
+import android.media.AudioManager;
+import android.view.KeyEvent;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.util.Base64;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.vosk.Model;
+import org.vosk.Recognizer;
+import org.vosk.android.RecognitionListener;
+import org.vosk.android.SpeechService;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Jarvis home screen: a full-screen WebView with the bundled Jarvis UI,
+ * plus offline voice: Vosk listens all the time, Android TTS speaks.
+ * Wake-word logic ("jarvis") lives in the page; this class only streams text.
+ */
+public class MainActivity extends Activity {
+    private static final int REQ_MIC = 1;
+    private static final float RATE = 16000f;
+
+    private WebView web;
+    private SpeechService speech;      // null until the model is loaded
+    private boolean listening;         // mic should be on (activity visible)
+    private TextToSpeech tts;
+    private volatile boolean ttsReady;
+    private String lastPartial = "";
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setShowWhenLocked(true);
+        setTurnScreenOn(true);
+        WebView.setWebContentsDebuggingEnabled(true); // lets us inspect it from the PC over USB
+
+        web = new WebView(this);
+        web.setBackgroundColor(0xFF000000);
+        // keep the page's renderer at high priority even behind other apps, so low memory doesn't kill Jarvis first
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        web.addJavascriptInterface(new Host(), "JarvisHost");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                String u = r.getUrl().toString();
+                if (u.startsWith("file:") || u.startsWith("http")) return false;
+                openIntent(u); // intent:, tel:, mailto: ... go to Android
+                return true;
+            }
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                // page is ready to receive voice events
+                boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                boolean camOk = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                if (mic) startVoice();
+                if (camOk) startFaces();
+                if (!mic || !camOk) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA}, REQ_MIC);
+                if (tts == null) startTts();
+            }
+        });
+        setContentView(web);
+        web.loadUrl("file:///android_asset/jarvis/index.html");
+    }
+
+    /* ---------------- voice in: Vosk ---------------- */
+
+    private void startVoice() {
+        if (speech != null) return;
+        startForegroundService(new Intent(this, MicService.class)); // must start while we're in front
+        js("jarvisVoice.status('loading')");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    File dir = new File(getExternalFilesDir(null), "model-es");
+                    final Recognizer rec = new Recognizer(new Model(dir.getAbsolutePath()), RATE);
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            try {
+                                speech = new SpeechService(rec, RATE);
+                                listening = false;
+                                resumeMic();
+                                js("jarvisVoice.status('ready')");
+                            } catch (Exception e) { voiceError(e); }
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() { public void run() { voiceError(e); } });
+                }
+            }
+        }).start();
+    }
+
+    private final RecognitionListener listener = new RecognitionListener() {
+        public void onPartialResult(String hyp) {
+            String t = field(hyp, "partial");
+            if (t.isEmpty() || t.equals(lastPartial)) return; // partials repeat every chunk
+            lastPartial = t;
+            js("jarvisVoice.partial(" + JSONObject.quote(t) + ")");
+        }
+        public void onResult(String hyp) {
+            lastPartial = "";
+            String t = field(hyp, "text");
+            if (!t.isEmpty()) js("jarvisVoice.result(" + JSONObject.quote(t) + ")");
+        }
+        public void onFinalResult(String hyp) { onResult(hyp); }
+        public void onError(Exception e) { voiceError(e); }
+        public void onTimeout() { }
+    };
+
+    private void resumeMic() {
+        if (speech != null && !listening) { listening = speech.startListening(listener); }
+    }
+
+    private void pauseMic() {
+        if (speech != null && listening) { speech.stop(); listening = false; } // releases the mic for other apps
+    }
+
+    private void voiceError(Exception e) {
+        js("jarvisVoice.status(" + JSONObject.quote("error: " + e.getMessage()) + ")");
+    }
+
+    private static String field(String json, String key) {
+        try { return new JSONObject(json).optString(key, "").trim(); } catch (Exception e) { return ""; }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        if (code != REQ_MIC) return;
+        for (int i = 0; i < perms.length; i++) {
+            boolean ok = res[i] == PackageManager.PERMISSION_GRANTED;
+            if (Manifest.permission.CAMERA.equals(perms[i])) { if (ok) startFaces(); }
+            else if (ok) startVoice();
+            else js("jarvisVoice.status('error: sin permiso de micrófono')");
+        }
+    }
+
+    /* ---------------- camera: the eyes look at whoever is in front ---------------- */
+
+    private FaceWatch faces;
+
+    private void startFaces() {
+        if (faces == null) faces = new FaceWatch(this, new FaceWatch.Sink() {
+            public void face(boolean seen, float x, float y) {
+                js("jarvisVoice.face(" + seen + "," + x + "," + y + ")");
+            }
+        });
+        if (!isPausedState) faces.start();
+    }
+
+    /* ---------------- voice out: Android TTS ---------------- */
+
+    private void startTts() {
+        // With no default engine set, Android only auto-picks *system* engines, so name an installed one explicitly.
+        String engine = null;
+        java.util.List<android.content.pm.ResolveInfo> found = getPackageManager().queryIntentServices(
+            new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0);
+        if (!found.isEmpty()) engine = found.get(0).serviceInfo.packageName;
+        tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+            public void onInit(int status) {
+                ttsReady = status == TextToSpeech.SUCCESS;
+                if (ttsReady) tts.setLanguage(new Locale("es", "MX"));
+                js("jarvisVoice.tts(" + ttsReady + ")");
+            }
+        }, engine);
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            public void onStart(String id) { if (id.endsWith(":0")) js("jarvisVoice.started()"); }
+            public void onDone(String id) { if (id.startsWith("last")) spoken(); }
+            public void onError(String id) { spoken(); }
+        });
+    }
+
+    private void spoken() {
+        runOnUiThread(new Runnable() {
+            public void run() { resumeMic(); js("jarvisVoice.spoken()"); }
+        });
+    }
+
+    /* ---------------- bridge ---------------- */
+
+    private void js(final String code) {
+        runOnUiThread(new Runnable() { public void run() { web.evaluateJavascript(code, null); } });
+    }
+
+    void openIntent(String uri) {
+        try {
+            Intent i = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            js("toast('No pude abrir eso')");
+        }
+    }
+
+    /** Exposed to the page as window.JarvisHost. Called on a background thread. */
+    class Host {
+        @JavascriptInterface
+        public void openIntent(final String uri) {
+            runOnUiThread(new Runnable() { public void run() { MainActivity.this.openIntent(uri); } });
+        }
+
+        /** Returns false when no TTS engine is available, so the page falls back to captions only. */
+        @JavascriptInterface
+        public boolean speak(final String text) {
+            if (!ttsReady) return false;
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    pauseMic(); // don't hear ourselves
+                    // one sentence per utterance: the first one plays while the next is synthesized
+                    String[] parts = text.split("(?<=[.!?;:])\\s+");
+                    for (int i = 0; i < parts.length; i++) {
+                        String id = (i == parts.length - 1 ? "last" : "part") + ":" + i;
+                        tts.speak(parts[i], i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, id);
+                    }
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public void stopSpeaking() {
+            if (ttsReady) tts.stop();
+            runOnUiThread(new Runnable() { public void run() { resumeMic(); } });
+        }
+
+        /** Every launchable app: [{label, pkg, icon (base64 PNG)}], sorted by name. */
+        @JavascriptInterface
+        public String apps() {
+            PackageManager pm = getPackageManager();
+            Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(main, 0);
+            java.util.Collections.sort(found, new android.content.pm.ResolveInfo.DisplayNameComparator(pm));
+            JSONArray out = new JSONArray();
+            for (android.content.pm.ResolveInfo ri : found) {
+                String pkg = ri.activityInfo.packageName;
+                if (pkg.equals(getPackageName())) continue;
+                try {
+                    out.put(new JSONObject().put("label", ri.loadLabel(pm).toString()).put("pkg", pkg).put("icon", icon(pkg, ri, pm)));
+                } catch (Exception ignored) { }
+            }
+            return out.toString();
+        }
+
+        @JavascriptInterface
+        public boolean launch(String pkg) {
+            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i == null) return false;
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return true;
+        }
+
+        /** Bring Jarvis back in front (allowed from the background via the SYSTEM_ALERT_WINDOW app-op). */
+        @JavascriptInterface
+        public void toFront() {
+            startActivity(new Intent(MainActivity.this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        }
+
+        /** Media volume in percent; relative = change by v. Returns the new level. No Android slider pops up. */
+        @JavascriptInterface
+        public int volume(int v, boolean relative) {
+            AudioManager am = getSystemService(AudioManager.class);
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int pct = Math.round(am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / max);
+            if (relative && v == 0) return pct;
+            int want = Math.max(0, Math.min(100, relative ? pct + v : v));
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(want * max / 100f), 0);
+            return Math.round(am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / max);
+        }
+
+        /** play / pause / next / previous for whatever app is playing (Spotify, YouTube...). */
+        @JavascriptInterface
+        public void media(String a) {
+            int k = "pause".equals(a) ? KeyEvent.KEYCODE_MEDIA_PAUSE : "next".equals(a) ? KeyEvent.KEYCODE_MEDIA_NEXT
+                  : "previous".equals(a) ? KeyEvent.KEYCODE_MEDIA_PREVIOUS : KeyEvent.KEYCODE_MEDIA_PLAY;
+            AudioManager am = getSystemService(AudioManager.class);
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, k));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, k));
+        }
+
+        @JavascriptInterface
+        public boolean musicActive() { return getSystemService(AudioManager.class).isMusicActive(); }
+
+        /** Screen brightness while Jarvis is in front: 0..1, or -1 for the system's own. */
+        @JavascriptInterface
+        public void brightness(final float b) {
+            runOnUiThread(new Runnable() { public void run() {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.screenBrightness = b; getWindow().setAttributes(lp);
+            } });
+        }
+
+        @JavascriptInterface
+        public void setLocation(final double lat, final double lon) {
+            runOnUiThread(new Runnable() { public void run() { here = new double[]{lat, lon}; pushLocation(); } });
+        }
+    }
+
+    private final HashMap<String, String> icons = new HashMap<>();
+
+    private String icon(String pkg, android.content.pm.ResolveInfo ri, PackageManager pm) {
+        String cached = icons.get(pkg);
+        if (cached != null) return cached;
+        Drawable d = ri.loadIcon(pm);
+        Bitmap b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+        d.setBounds(0, 0, 96, 96); d.draw(new Canvas(b));
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.PNG, 100, o); b.recycle();
+        String s = Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP);
+        icons.put(pkg, s);
+        return s;
+    }
+
+    /* ---------------- location: the Echo has no GPS ---------------- */
+
+    private double[] here;
+    private final Handler locLoop = new Handler(android.os.Looper.getMainLooper());
+
+    /** Reports the home location as GPS + network fixes every 15 s (Maps and Google apps need a fresh fix). */
+    private void pushLocation() {
+        locLoop.removeCallbacksAndMessages(null);
+        if (here == null) return;
+        LocationManager lm = getSystemService(LocationManager.class);
+        for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+            try {
+                try { lm.addTestProvider(p, false, false, false, false, false, false, false, Criteria.POWER_LOW, Criteria.ACCURACY_FINE); }
+                catch (IllegalArgumentException alreadyThere) { }
+                lm.setTestProviderEnabled(p, true);
+                Location l = new Location(p);
+                l.setLatitude(here[0]); l.setLongitude(here[1]); l.setAccuracy(20);
+                l.setTime(System.currentTimeMillis()); l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+                lm.setTestProviderLocation(p, l);
+            } catch (SecurityException notMockApp) { return; } // Jarvis isn't the selected mock-location app
+        }
+        // the Echo never moves: every 15 s keeps the fix fresh for Maps without waking Google services every 3 s
+        locLoop.postDelayed(new Runnable() { public void run() { pushLocation(); } }, 15000);
+    }
+
+    /* ---------------- lifecycle ---------------- */
+
+    private boolean isPausedState;
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
+    }
+
+    @Override
+    public void onBackPressed() { /* this is the home screen: Back has nowhere to go */ }
+
+    @Override
+    protected void onResume() {
+        super.onResume(); isPausedState = false; resumeMic(); js("jarvisVoice.visible(true)");
+        if (faces != null) faces.start();
+    }
+
+    // Another app came to the front: keep the page running and the mic on (MicService allows it),
+    // so "Jarvis, ..." still works. Android silences our capture while a call or recorder uses the mic.
+    @Override
+    protected void onPause() {
+        isPausedState = true; js("jarvisVoice.visible(false)");
+        if (faces != null) faces.stop(); // free the camera for other apps (Android 11 blocks it in the background anyway)
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (speech != null) speech.shutdown();
+        if (tts != null) tts.shutdown();
+        super.onDestroy();
+    }
+}

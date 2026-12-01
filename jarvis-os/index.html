@@ -1,0 +1,1855 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Jarvis OS</title>
+<style>
+:root{
+  --glass:rgba(28,30,36,.9); --glass-2:rgba(255,255,255,.07); --line:rgba(255,255,255,.12);
+  --text:#f3f4f7; --muted:rgba(243,244,247,.55); --accent:#ff6b35; --ok:#3ddc84;
+  --r-lg:26px; --r-md:18px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;color:var(--text);font-family:Inter,Roboto,"Segoe UI",system-ui,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+#viewport{position:fixed;inset:0}
+/* Echo Show 5 native resolution is 960x480; the stage is scaled to fit any screen.
+   Absolute centering (not grid) so it stays centered when the stage is bigger than the window. */
+#stage{position:absolute;left:50%;top:50%;margin:-240px 0 0 -480px;width:960px;height:480px;overflow:hidden;border-radius:14px;touch-action:none;
+  background:radial-gradient(120% 90% at 50% 40%,#1a1d24 0%,#0c0d11 60%,#060608 100%);transition:background 1.2s}
+#stage.night{--accent:#ffa45c;background:radial-gradient(120% 90% at 50% 45%,#211812 0%,#0e0a08 60%,#060504 100%)}
+#ambient,#dim{position:absolute;inset:0;pointer-events:none;transition:opacity 1.2s,background .6s}
+#dim{background:#000;opacity:0}
+#face{position:absolute;inset:0;width:960px;height:480px}
+
+/* nav pill */
+#nav{position:absolute;left:16px;top:16px;bottom:16px;width:56px;display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 0;
+  border-radius:30px;background:var(--glass);border:1px solid var(--line);}
+#nav .logo{width:40px;height:40px;border-radius:50%;background:#fff;color:#111;display:grid;place-items:center;margin-bottom:6px}
+#nav button{position:relative;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--muted);transition:background .25s,color .25s}
+#nav button.active{background:#fff;color:#111}
+#nav svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#nav .logo svg{fill:currentColor;stroke:none}
+#nav button.has::after{content:"";position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+
+/* top bar */
+#topbar{position:absolute;left:88px;right:16px;top:16px;height:40px;display:flex;align-items:center;gap:6px}
+#topbar .sp{flex:1}
+.chip{height:34px;padding:0 14px;border-radius:17px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);border:1px solid transparent}
+.chip.on{background:var(--glass);border-color:var(--line);color:var(--text)}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--ok);display:none}
+.chip.on i{display:block}
+.pill{height:34px;padding:0 14px;border-radius:17px;display:flex;align-items:center;gap:8px;font-size:13px;background:var(--glass);border:1px solid var(--line)}
+#clock b{font-weight:600}
+
+/* HUD */
+#hud{position:absolute;left:340px;right:16px;top:66px;bottom:16px;display:flex;flex-direction:column;padding:16px 18px;border-radius:var(--r-lg);
+  background:var(--glass);border:1px solid var(--line);
+  opacity:0;transform:translateX(40px) scale(.98);pointer-events:none;transition:opacity .35s,transform .5s cubic-bezier(.2,.8,.2,1)}
+.hud-open #hud{opacity:1;transform:none;pointer-events:auto}
+.hud-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex:none}
+.hud-k{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.hud-t{font-size:20px;font-weight:600}
+.x{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:var(--glass-2);font-size:18px;line-height:1}
+.tile{background:var(--glass-2);border:1px solid rgba(255,255,255,.06);border-radius:var(--r-md);padding:14px}
+.tile-h{font-size:12px;color:var(--muted);margin-bottom:6px}
+.tile-h::first-letter{text-transform:uppercase}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;min-height:0}
+.scroll{overflow:auto;min-height:0}
+.btn-pill{margin-top:10px;align-self:flex-start;padding:9px 16px;border-radius:18px;background:#fff;color:#111;font-size:13px;font-weight:600}
+.btn-pill.ghost{background:var(--glass-2);color:var(--text);border:1px solid var(--line)}
+.empty{color:var(--muted);padding:20px 4px}
+
+.light{display:grid;grid-template-columns:200px 1fr;gap:12px;flex:1;min-height:0}
+.lamp-col{display:flex;flex-direction:column;gap:10px}
+.lamp{width:100%;flex:1;min-height:0}
+#lampGlow{transition:opacity .4s}
+.trow{display:flex;justify-content:space-between;align-items:center;font-size:14px}
+.seg{display:flex;background:rgba(0,0,0,.28);border-radius:16px;padding:3px}
+.seg button{flex:1;padding:6px 8px;border-radius:13px;font-size:12px;color:var(--muted);transition:background .2s}
+.seg button.on{background:#fff;color:#111}
+.toggle{width:52px;height:30px;border-radius:15px;background:rgba(255,255,255,.15);position:relative;transition:background .25s}
+.toggle span{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .25s}
+.toggle.on{background:var(--accent)}
+.toggle.on span{transform:translateX(22px)}
+.arc-col{display:flex;flex-direction:column;align-items:center;justify-content:center}
+#arc{width:300px;max-width:100%;touch-action:none;transition:opacity .3s}
+.light.off #arc{opacity:.4}
+.dots{display:flex;gap:14px;margin-top:10px}
+.dots button{width:18px;height:18px;border-radius:50%;outline:2px solid transparent;outline-offset:3px;transition:outline-color .2s}
+.dots button.on{outline-color:#fff}
+
+.ev{display:flex;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:14px}
+.ev b{width:42px;font-size:13px;font-weight:600}
+.ev .bar{width:3px;height:30px;border-radius:2px;flex:none}
+.ev small{display:block;color:var(--muted);font-size:11px}
+.ev.past{opacity:.4}
+.ev.next b{color:var(--accent)}
+.task{display:flex;gap:10px;align-items:center;width:100%;text-align:left;padding:7px 0;font-size:14px}
+.task .chk{width:18px;height:18px;border-radius:6px;border:1.5px solid rgba(255,255,255,.4);flex:none;transition:background .2s}
+.task.done{color:var(--muted);text-decoration:line-through}
+.task.done .chk{background:var(--accent);border-color:var(--accent)}
+
+.msg{padding:11px 14px;border-radius:16px;background:var(--glass-2);margin-bottom:8px;border:1px solid transparent;font-size:15px}
+.msg.new{border-color:var(--accent)}
+.msg small{display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
+
+.apps{display:grid;grid-template-columns:repeat(5,1fr);grid-auto-rows:104px;gap:10px;flex:1;min-height:0}
+.app{background:var(--glass-2);border:1px solid rgba(255,255,255,.06);border-radius:var(--r-md);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;padding:6px}
+.app span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app:active{transform:scale(.96)}
+.ico{width:50px;height:50px;border-radius:16px;display:grid;place-items:center;font-size:20px;font-weight:700;color:#fff;font-style:normal}
+
+.focus{display:grid;grid-template-columns:190px 1fr;gap:16px;align-items:center;flex:1;min-height:0}
+.focus .tile p{font-size:14px;color:var(--muted);margin-bottom:6px}
+.focus .row{display:flex;gap:8px}
+[hidden]{display:none!important}
+.task-row{display:flex;align-items:center;gap:6px}
+.x.sm{width:26px;height:26px;font-size:15px;flex:none}
+.sched{display:flex;align-items:center;gap:12px}
+.sched .k{font-size:22px}
+.sched .when{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.ring{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+.ring-time{font-size:64px;font-weight:600;font-variant-numeric:tabular-nums}
+.btn-pill.big{margin:0;padding:14px 28px;font-size:16px}
+.wx{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:12px;flex:1;min-height:0}
+.wx-now{display:flex;gap:14px;align-items:center}
+.wx-now small{display:block;color:var(--muted);font-size:12px;margin-top:6px}
+.wx-ico{font-size:54px}
+.wx-t{font-size:48px;font-weight:600;line-height:1}
+.wx-d{font-size:16px;margin-top:4px}
+.wx p{font-size:17px;margin-top:8px}
+.answer{flex:1;font-size:15px;line-height:1.55;color:rgba(255,255,255,.88)}
+.answer p+p{margin-top:8px}
+
+/* caption + toast */
+#caption{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);max-width:640px;padding:10px 18px;border-radius:22px;font-size:16px;line-height:1.4;
+  background:var(--glass);border:1px solid var(--line);
+  opacity:0;pointer-events:none;transition:opacity .3s,left .5s,max-width .5s,font-size .3s}
+#caption.show{opacity:1}
+.hud-open #caption{left:88px;transform:none;max-width:240px;font-size:14px}
+.badge{font-size:11px;padding:3px 8px;border-radius:10px;background:rgba(255,255,255,.12);margin-right:8px;vertical-align:2px;white-space:nowrap}
+.badge.claude{background:rgba(217,119,87,.25);color:#ffb59a}
+.badge.gemini{background:rgba(94,140,255,.22);color:#a9c2ff}
+.badge.you{background:rgba(61,220,132,.18);color:#9ff0c2}
+#toast{position:absolute;top:14px;left:50%;transform:translate(-50%,-80px);max-width:520px;padding:10px 16px;border-radius:20px;font-size:14px;
+  background:rgba(20,21,26,.9);border:1px solid var(--accent);transition:transform .45s cubic-bezier(.2,.8,.2,1);z-index:2}
+#toast.show{transform:translate(-50%,0)}
+
+/* swipe-up system dock */
+#handle{position:absolute;left:50%;bottom:7px;width:110px;height:5px;margin-left:-55px;border-radius:3px;background:rgba(255,255,255,.22);pointer-events:none;transition:opacity .3s}
+.dock-open #handle{opacity:0}
+#dock{position:absolute;left:50%;bottom:72px; /* clears Android's transient nav bar */display:flex;gap:10px;padding:10px;border-radius:26px;z-index:3;
+  background:rgba(22,23,28,.82);border:1px solid var(--line);
+  transform:translate(-50%,150%);opacity:0;pointer-events:none;transition:transform .45s cubic-bezier(.2,.8,.2,1),opacity .3s}
+.dock-open #dock{transform:translate(-50%,0);opacity:1;pointer-events:auto}
+.dk{display:flex;flex-direction:column;align-items:center;gap:6px;width:96px;padding:12px 6px 10px;border-radius:18px;background:var(--glass-2);font-size:12px;color:var(--text)}
+.dk:active{transform:scale(.95)}
+.dk svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.dk.warn{color:var(--accent)}
+
+/* dev drawer (outside the stage, not scaled) */
+#devBtn{position:fixed;right:6px;bottom:6px;width:22px;height:22px;border-radius:50%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);opacity:.35;z-index:9}
+#drawer{position:fixed;top:0;right:0;bottom:0;width:340px;max-width:92vw;overflow-y:auto;padding:14px 16px 30px;z-index:10;font-size:13px;
+  background:rgba(16,17,22,.97);border-left:1px solid var(--line);transform:translateX(100%);transition:transform .35s cubic-bezier(.2,.8,.2,1);user-select:text}
+#drawer.open{transform:none}
+.dr-h{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.dr-h b{flex:1;font-size:15px}
+#fps{color:var(--ok);font-variant-numeric:tabular-nums}
+#drawer section{margin-top:16px}
+#drawer h3{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:8px;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.btn{padding:7px 11px;border-radius:14px;background:var(--glass-2);border:1px solid var(--line);font-size:12px}
+.btn.on{background:#fff;color:#111}
+.btn.acc{background:var(--accent);border-color:var(--accent);color:#111;font-weight:600}
+.inp{flex:1;min-width:0;padding:9px 12px;border-radius:14px;background:#0b0c10;border:1px solid var(--line);color:var(--text);font:inherit}
+.chk-row{display:flex;gap:6px;align-items:center;color:var(--muted)}
+#drawer .seg button{padding:8px}
+.phone{width:210px;margin:0 auto;border-radius:30px;border:6px solid #2a2c33;background:#0b0c10;padding:14px 10px 12px}
+.phone .ph-h{text-align:center;font-size:11px;color:var(--muted);margin-bottom:8px}
+.phone textarea{width:100%;height:70px;resize:none;border-radius:14px;padding:8px 10px;background:#16171d;border:1px solid var(--line);color:var(--text);font:inherit}
+.phone button{width:100%;margin-top:8px;padding:9px;border-radius:14px;background:var(--accent);color:#111;font-weight:600}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.kv span{color:var(--muted)}
+.kv b{font-weight:500;text-align:right;word-break:break-all}
+</style>
+</head>
+<body>
+<div id="viewport">
+  <div id="stage">
+    <div id="ambient"></div>
+    <canvas id="face"></canvas>
+
+    <nav id="nav">
+      <div class="logo"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z"/></svg></div>
+      <button data-hud="home" class="active" aria-label="Inicio"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></button>
+      <button data-hud="light" aria-label="Luces"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/></svg></button>
+      <button data-hud="calendar" aria-label="Calendario"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></button>
+      <button data-hud="clock" aria-label="Temporizadores y alarmas"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M5 3 2 6M19 3l3 3"/></svg></button>
+      <button data-hud="inbox" aria-label="Mensajes"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H8l-4 4z"/></svg></button>
+      <button data-hud="focus" aria-label="Concentración"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <button data-hud="apps" aria-label="Apps"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg></button>
+    </nav>
+
+    <header id="topbar">
+      <div class="sp"></div>
+      <button class="pill" id="timerPill" hidden aria-label="Temporizador"></button>
+      <button class="pill" id="wxPill" hidden aria-label="Clima"></button>
+      <div class="pill" id="clock"></div>
+    </header>
+
+    <section id="hud"></section>
+    <div id="caption"><span id="capBadge" class="badge" hidden></span><span id="capText"></span></div>
+    <div id="toast"></div>
+    <div id="handle"></div>
+    <nav id="dock" aria-label="Sistema">
+      <button class="dk" data-d="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Ajustes</button>
+      <button class="dk" data-d="wifi"><svg viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1"/></svg>Wi-Fi</button>
+      <button class="dk" data-d="apps"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>Apps</button>
+      <button class="dk" data-d="reload"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Reiniciar</button>
+      <button class="dk warn" data-d="exit"><svg viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/></svg>Salir a Android</button>
+    </nav>
+    <div id="dim"></div>
+  </div>
+</div>
+
+<button id="devBtn" title="Simulador (tecla D)" aria-label="Abrir simulador"></button>
+<aside id="drawer" aria-label="Simulador de desarrollo">
+  <div class="dr-h"><b>Dev &amp; Hardware Simulator</b><span id="fps">– fps</span><button class="x" id="drClose" aria-label="Cerrar">×</button></div>
+
+  <section><h3>Estado / ánimo</h3>
+    <div class="row" id="moods"></div>
+    <div class="row"><input class="inp" id="ttsIn" placeholder="Texto para que Jarvis lo diga"><button class="btn" id="ttsBtn">Hablar</button></div>
+    <label class="chk-row"><input type="checkbox" id="ttsOn" checked> Voz del navegador (TTS)</label>
+  </section>
+
+  <section><h3>Comando de voz</h3>
+    <div class="row"><input class="inp" id="cmdIn" placeholder="Di algo a Jarvis…"><button class="btn acc" id="cmdBtn">Enviar</button></div>
+    <div class="row" id="chips"></div>
+  </section>
+
+  <section><h3>Presencia (zona de cámara)</h3>
+    <div class="seg" id="zones">
+      <button data-z="empty">Vacía</button><button data-z="desk">Escritorio</button><button data-z="bed">Cama</button>
+    </div>
+  </section>
+
+  <section><h3>Teléfono → Echo (Supabase)</h3>
+    <div class="phone">
+      <div class="ph-h">Mi teléfono</div>
+      <textarea id="phoneIn" placeholder="Escribe un mensaje o tarea…">Llego en 20 min, prende la luz del escritorio</textarea>
+      <button id="phoneBtn">Enviar al Echo</button>
+    </div>
+  </section>
+
+  <section><h3>Conexiones</h3><div id="conn"></div></section>
+</aside>
+
+<script>
+'use strict';
+/* =====================================================================
+   CONFIG: production hooks.
+   ===================================================================== */
+const CONFIG = {
+
+  // Home Assistant (REST). Create a long-lived token in your HA profile.
+  // HA must allow this page's origin: add it to http: cors_allowed_origins in configuration.yaml.
+  HA_URL: '',            // e.g. 'http://192.168.18.50:8123'
+  HA_TOKEN: '',
+  HA_ENTITIES: { desk: 'light.escritorio', bed: 'light.cama' },
+
+  // Supabase inbox: a table with columns id (int8, identity), text (text), created_at.
+  SUPABASE_URL: '',      // e.g. 'https://xxxx.supabase.co'
+  SUPABASE_ANON_KEY: '',
+  SUPABASE_TABLE: 'echo_inbox',
+  SUPABASE_POLL_MS: 5000,
+
+  // Brains. Don't put GEMINI_API_KEY / ANTHROPIC_API_KEY in this page: anyone who
+  // opens it on your network can read them. Keep them in a small proxy that takes
+  // POST {text, brain:'gemini'|'claude'} and answers {reply}. Claude model: 'claude-opus-5-5'.
+  BRAIN_PROXY_URL: '',   // e.g. 'http://192.168.18.10:8787/ask'
+
+  HUD_TIMEOUT_MS: 25000,
+};
+
+/* ============================ STATE ============================ */
+const COLORS = {
+  warm:   { label:'Cálida', rgb:[255,176,102], k:2700 },
+  neutral:{ label:'Neutra', rgb:[255,226,190], k:4000 },
+  cool:   { label:'Fría',   rgb:[214,232,255], k:6000 },
+  red:    { label:'Rojo',   rgb:[255,92,72] },
+  cyan:   { label:'Cian',   rgb:[94,231,255] },
+  blue:   { label:'Azul',   rgb:[90,140,255] },
+};
+const APPS = {
+  claude:     { name:'Claude',   pkg:'com.anthropic.claude',                 bg:'#d97757', glyph:'✦' },
+  gemini:     { name:'Gemini',   pkg:'com.google.android.apps.bard',         bg:'linear-gradient(135deg,#4f8bff,#a46bff)', glyph:'◆' },
+  calendario: { name:'Calendar', pkg:'com.google.android.calendar',          bg:'#3b7cf4', glyph:'31' },
+  spotify:    { name:'Spotify',  pkg:'com.spotify.music',                    bg:'#1ed760', glyph:'♪' },
+  whatsapp:   { name:'WhatsApp', pkg:'com.whatsapp',                         bg:'#25d366', glyph:'✆' },
+  youtube:    { name:'YT Music', pkg:'com.google.android.apps.youtube.music',bg:'#ff3b30', glyph:'▶' },
+  aurora:     { name:'Aurora Store', pkg:'com.aurora.store',                  bg:'linear-gradient(135deg,#7b5cff,#3fb8ff)', glyph:'⬇' },
+};
+const store = { // localStorage throws on file:/data: origins in some WebViews
+  get(k){ try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v){ try { localStorage.setItem(k, v); } catch {} },
+};
+function load(k, def){ try { return JSON.parse(store.get('jarvis.' + k)) ?? def; } catch { return def; } }
+const S = {
+  mood:'idle', presence:'desk', hud:null, room:'desk', claudeAnswer:null,
+  lights:{ desk:{ name:'Escritorio', on:true,  bri:80, color:'neutral' },
+           bed: { name:'Cama',       on:false, bri:30, color:'warm' } },
+  inbox:[],
+  tasks: load('tasks', []),        // [{text, done}]
+  sched: load('sched', []),        // timers, alarms, reminders: [{id, kind:'timer'|'alarm'|'reminder', at:ms, label}]
+  city:  load('city', { name:'Lima', country:'Perú', lat:-12.0464, lon:-77.0428 }), // {name, country, lat, lon}
+  home:  load('home', null),       // {name, lat, lon}: where routes start
+  visible: true,                   // false while another app is in front (Jarvis keeps listening)
+  weather: null,                   // last Open-Meteo reading
+  ringing: null,                   // the sched item that is going off
+  focus:{ running:false, left:1500, total:1500 },
+  facts: load('facts', []),        // things you told Jarvis to remember: [{text, at}]
+  bright: load('bright', -1),      // screen brightness 0..1, -1 = Android's own
+  info: null,                      // the card Wikipedia / help shows
+  rps: false,                      // waiting for your rock-paper-scissors pick
+};
+function save(k){ store.set('jarvis.' + k, JSON.stringify(S[k])); }
+
+/* ============================ DOM ============================ */
+const $ = s => document.querySelector(s);
+const stage=$('#stage'), cv=$('#face'), ctx=cv.getContext('2d'), hudEl=$('#hud'), capEl=$('#caption'),
+      capText=$('#capText'), capBadge=$('#capBadge'), toastEl=$('#toast'), dimEl=$('#dim'), ambEl=$('#ambient');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const hm = d => d.toLocaleTimeString('es', { hour:'2-digit', minute:'2-digit' });
+const toMin = s => { const [h,m] = s.split(':'); return +h*60 + +m; };
+const nowMin = () => { const d = new Date(); return d.getHours()*60 + d.getMinutes(); };
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+
+let dpr = 1, stageScale = 1;
+function fit(){
+  stageScale = Math.min(innerWidth/960, innerHeight/480);
+  stage.style.transform = `scale(${stageScale})`;
+  dpr = Math.min((devicePixelRatio||1) * stageScale, 2);
+  cv.width = Math.round(960*dpr); cv.height = Math.round(480*dpr);
+}
+addEventListener('resize', fit); fit();
+
+/* ======================= EYES ENGINE ======================= */
+// lid: top lid cover (0..1). ang: lid tilt, + = inner corner down (focused), - = worried.
+// bot: happy curve from below (0..1). tap: taper, + = narrower at the bottom. Per-eye overrides: lidL/angL/lidR/angR.
+// r: corner roundness; .5 = oval, lower = squarer (drawn as a superellipse, so corners stay soft).
+const MOODS = {
+  idle:     { w:104, h:132, r:.32, lid:0,   ang:0,    bot:0,   tap:0,    ly:0,   sc:1,    tilt:0,    glow:.8,  col:[235,245,255] },
+  listening:{ w:116, h:150, r:.36, lid:0,   ang:0,    bot:0,   tap:-.04, ly:-4,  sc:1.08, tilt:0,    glow:1.1, col:[94,231,255] },
+  thinking: { w:96,  h:118, r:.30, lid:.22, ang:-.12, bot:0,   tap:.04,  ly:-26, sc:.98,  tilt:-.04, glow:.75, col:[205,195,255], lidR:.34 },
+  speaking: { w:108, h:128, r:.34, lid:0,   ang:0,    bot:.12, tap:.06,  ly:-2,  sc:1.02, tilt:0,    glow:.95, col:[235,245,255] },
+  happy:    { w:112, h:120, r:.44, lid:0,   ang:0,    bot:.58, tap:.12,  ly:-6,  sc:1.04, tilt:.03,  glow:1,   col:[255,236,200] },
+  sarcastic:{ w:108, h:126, r:.30, lid:.16, ang:-.1,  bot:0,   tap:0,    ly:0,   sc:1,    tilt:.09,  glow:.8,  col:[235,245,255], lidL:.52, angL:0 },
+  alert:    { w:98,  h:146, r:.24, lid:.1,  ang:.22,  bot:0,   tap:-.08, ly:0,   sc:1.06, tilt:0,    glow:1.25,col:[255,107,53] },
+  sleepy:   { w:110, h:124, r:.38, lid:.62, ang:-.05, bot:.08, tap:.05,  ly:14,  sc:.96,  tilt:-.03, glow:.35, col:[255,179,107] },
+};
+const FACE_HOME = { cx:480, cy:236, fs:1 }, FACE_HUD = { cx:206, cy:196, fs:.5 };
+const P = { w:104, h:132, r:.32, lidL:0, angL:0, lidR:0, angR:0, bot:0, tap:0, ly:0, lx:0, lx2:0, sc:1, tilt:0, glow:.8, cx:480, cy:236, fs:1, B:0, bigL:1, bigR:1, G:0 };
+const V = {}; for (const k in P) V[k] = 0;
+// spring stiffness per channel (damping ratio .72 unless listed in ZETA); lx2 is the right eye lagging a bit behind the left
+const STIFF = { lx:320, ly:320, lx2:190, cx:70, cy:70, fs:70, B:1500, bigL:220, bigR:220, G:240 }, ZETA = { B:.42, bigL:.5, bigR:.5, G:.42 }; // G: gesture pop, bouncy
+const col = [235,245,255];
+const A = { think:0, speak:0, listen:0 };
+let lookT = { x:0, y:0 }, nextSaccade = 0, followUntil = 0, jit = { x:0, y:0 }, nextJit = 0;
+let blinkUntil = 0, nextBlink = 1500;
+let quirk = null, nextQuirk = 6000;
+let amp = 0, ampT = 0, nextAmp = 0;
+
+function setMood(m){
+  S.mood = m; nextSaccade = 0; quirk = null;
+  document.querySelectorAll('#moods .btn').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+}
+const baseMood = () => (S.presence === 'desk' ? 'idle' : 'sleepy');
+
+function saccade(now){
+  const m = S.mood;
+  if (now > nextJit) { // micro-saccades: tiny restless moves between the big ones
+    jit = m === 'sleepy' || m === 'alert' ? { x:0, y:0 } : { x:(Math.random()-.5)*5, y:(Math.random()-.5)*3 };
+    nextJit = now + 160 + Math.random()*420;
+  }
+  if (now < followUntil && (m === 'idle' || m === 'happy' || m === 'listening')) return;
+  if (now < nextSaccade) return;
+  if (m === 'thinking') { lookT = { x: lookT.x > 0 ? -38 : 42, y: -14 }; nextSaccade = now + 800 + Math.random()*700; }
+  else if (m === 'listening') { lookT = { x:(Math.random()-.5)*16, y:(Math.random()-.5)*8 }; nextSaccade = now + 700 + Math.random()*900; }
+  else if (m === 'alert') { lookT = { x:0, y:0 }; nextSaccade = now + 2000; }
+  else {
+    const r = Math.random();
+    if (r < .3) lookT = { x:0, y:0 };
+    else if (r < .45 && m === 'idle') { // quick glance and back
+      const g = { x:(Math.random() < .5 ? -1 : 1) * (55 + Math.random()*25), y:(Math.random()-.5)*20 };
+      lookT = g; setTimeout(() => { if (lookT === g) lookT = { x:g.x*.15, y:0 }; }, 380 + Math.random()*250);
+    }
+    else lookT = { x:(Math.random()-.5)*90, y:(Math.random()-.5)*44 };
+    if (m === 'sleepy') lookT = { x: lookT.x*.4, y: Math.abs(lookT.y)*.5 };
+    nextSaccade = now + 1200 + Math.random()*2600;
+    if (Math.random() < .3) nextBlink = Math.min(nextBlink, now + 60); // people often blink when the eyes jump
+  }
+}
+
+function quirks(now){ // idle personality: a curious head tilt, one eye bigger, a squint
+  if (S.mood !== 'idle') { quirk = null; return; }
+  if (quirk && now > quirk.until) { quirk = null; nextQuirk = now + 7000 + Math.random()*9000; }
+  if (!quirk && now > nextQuirk) {
+    const side = Math.random() < .5 ? -1 : 1, r = Math.random();
+    quirk = r < .45 ? { tilt: side*.08, big: side, lid:0, until: now + 1700 }
+          : r < .75 ? { tilt: 0, big: 0, lid:.28, until: now + 1100 }
+          :           { tilt: side*.04, big: -side, lid:0, until: now + 1300, look:{ x:side*30, y:-22 } };
+    if (quirk.look) lookT = quirk.look;
+    if (r > .88) { quirk.until = now; gesture(Math.random() < .5 ? 'wink' : 'joy'); } // now and then, a spontaneous little face
+  }
+}
+
+/* ---- gestures: cartoon eyes (^ ^, > <, hearts, stars, spirals, X X, T T...) that pop in place of the squircles ---- */
+// L/R: glyph per eye (null keeps the normal eye). brow: angry tilt. Extras: hop, shake, beat, spin, tears.
+const GESTURES = {
+  joy:       { L:'caret',   R:'caret',   ms:1500, hop:1 },
+  love:      { L:'heart',   R:'heart',   ms:2300, beat:1 },
+  laugh:     { L:'gt',      R:'lt',      ms:1800, shake:1, hop:.6 },
+  wink:      { L:null,      R:'caret',   ms:1000 },
+  amazed:    { L:'star',    R:'star',    ms:2100, spin:1 },
+  determined:{ L:'sparkle', R:'sparkle', ms:1900, brow:.5 },
+  dizzy:     { L:'spiral',  R:'spiral',  ms:2300, spin:1 },
+  dead:      { L:'x',       R:'x',       ms:2100 },
+  cry:       { L:'tee',     R:'tee',     ms:3000, tears:1 },
+  angry:     { L:'tee',     R:'tee',     ms:1900, brow:.55, shake:.4 },
+};
+let gest = null, pokeN = 0;
+const POKE = ['joy', 'love', 'laugh', 'wink', 'amazed', 'dizzy', 'determined', 'cry', 'angry', 'dead'];
+function gesture(name){ const g = GESTURES[name]; if (g) gest = { g, name, until: performance.now() + g.ms }; }
+
+// One cartoon eye, drawn with the same color and gradient as the squircles. S = size (about the eye width).
+function glyph(kind, x, S, side, t, c, g){
+  ctx.save(); ctx.translate(x, 0);
+  if (g.shake) ctx.translate(Math.sin(t*46) * 3 * g.shake, 0);
+  if (g.hop) ctx.translate(0, -Math.abs(Math.sin(t*7)) * 9 * g.hop);
+  const lg = ctx.createLinearGradient(0, -S/2, 0, S/2);
+  lg.addColorStop(0, `rgb(${c})`); lg.addColorStop(1, `rgba(${c},.8)`);
+  ctx.fillStyle = ctx.strokeStyle = lg; ctx.lineCap = ctx.lineJoin = 'round'; ctx.lineWidth = S * .2;
+  const line = (...p) => { ctx.beginPath(); ctx.moveTo(p[0]*S, p[1]*S); for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i]*S, p[i+1]*S); ctx.stroke(); };
+  if (kind === 'caret') line(-.36, .14, 0, -.2, .36, .14);
+  else if (kind === 'gt') line(-.26, -.3, .26, 0, -.26, .3);
+  else if (kind === 'lt') line(.26, -.3, -.26, 0, .26, .3);
+  else if (kind === 'x') { line(-.28, -.28, .28, .28); line(.28, -.28, -.28, .28); }
+  else if (kind === 'heart') {
+    const b = 1 + .1 * Math.pow(Math.sin(t*8), 2) * (g.beat || 0); ctx.scale(b, b);
+    ctx.beginPath(); ctx.moveTo(0, .4*S);
+    ctx.bezierCurveTo(-.7*S, -.02*S, -.42*S, -.62*S, 0, -.24*S);
+    ctx.bezierCurveTo(.42*S, -.62*S, .7*S, -.02*S, 0, .4*S); ctx.fill();
+  } else if (kind === 'star' || kind === 'sparkle') {
+    if (g.brow) { // determined: slanted brows over sparkling eyes
+      ctx.lineWidth = S * .14; const yi = -.62 + g.brow * .28, yo = -.7 - g.brow * .1;
+      line(side * .42, yo, -side * .4, yi);
+    }
+    ctx.rotate(kind === 'star' ? Math.sin(t*2.2) * .22 * (g.spin || 0) : 0);
+    const tw = kind === 'sparkle' ? 1 + .12 * Math.sin(t*10) : 1; ctx.scale(tw, tw);
+    ctx.beginPath();
+    if (kind === 'star') for (let i = 0; i < 10; i++) {
+      const a = -Math.PI/2 + i * Math.PI/5, r = (i % 2 ? .21 : .48) * S;
+      i ? ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r) : ctx.moveTo(Math.cos(a)*r, Math.sin(a)*r);
+    } else { // four-pointed sparkle with curved sides
+      const k = .07*S; ctx.moveTo(0, -.5*S);
+      ctx.quadraticCurveTo(k, -k, .38*S, 0); ctx.quadraticCurveTo(k, k, 0, .5*S);
+      ctx.quadraticCurveTo(-k, k, -.38*S, 0); ctx.quadraticCurveTo(-k, -k, 0, -.5*S);
+    }
+    ctx.closePath(); ctx.lineWidth = S * .08; ctx.fill(); ctx.stroke(); // the stroke rounds the points
+  } else if (kind === 'spiral') {
+    ctx.rotate(t * 5 * side); ctx.lineWidth = S * .12; ctx.beginPath();
+    for (let a = 0; a <= Math.PI * 3.4; a += .2) { const r = .045*S * a; a ? ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r) : ctx.moveTo(0, 0); }
+    ctx.stroke();
+  } else if (kind === 'tee') { // T T: crying, or with a tilted brow, angry
+    if (g.brow) ctx.rotate(-side * g.brow * .55);
+    line(-.42, -.14, .42, -.14); line(0, -.14, 0, .26);
+    if (g.tears) for (let i = 0; i < 2; i++) { // falling tears
+      const ph = (t * 1.1 + i * .5) % 1, y = (.42 + ph * .7) * S, r = S * .07;
+      ctx.fillStyle = `rgba(140,215,255,${1 - ph})`; ctx.beginPath();
+      ctx.moveTo(0, y - r*2.2); ctx.quadraticCurveTo(r*1.1, y - r*.4, r, y); ctx.arc(0, y, r, 0, Math.PI); ctx.quadraticCurveTo(-r*1.1, y - r*.4, 0, y - r*2.2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// Which face fits what you said / how it went. Text is folded (no accents).
+function gestureFor(t, r){
+  if (/\b(gracias|te quiero|te amo|te adoro|eres (el|lo) (mejor|maximo)|buen trabajo)\b/.test(t)) return 'love';
+  if (/\b(ja(ja)+|je(je)+|chiste|gracioso|que risa)\b/.test(t)) return 'laugh';
+  if (/\b(wow|guau|increible|genial|asombroso|impresionante)\b/.test(t)) return 'amazed';
+  if (/\b(triste|me siento mal|deprimid\w*|llorar|llorando)\b/.test(t)) return 'cry';
+  if (/\b(tonto|estupido|inutil|callate|idiota)\b/.test(t)) return 'angry';
+  if (/^(hola|buenos dias|buenas tardes)\b/.test(t)) return 'wink';
+  const reply = r.reply || '';
+  if (/^(Algo falló|No pude)/.test(reply)) return 'dead';
+  if (/^No (encontré|tengo)|todavía no lo sé/.test(reply)) return 'dizzy';
+  if (['timer', 'alarm', 'reminder', 'focus'].includes(r.kind)) return 'determined';
+  if (r.kind === 'task_add') return 'joy';
+  return null;
+}
+
+function blinkTarget(now){
+  if (!blinkUntil && now > nextBlink) blinkUntil = now + (S.mood === 'sleepy' ? 260 : 75);
+  if (blinkUntil && now > blinkUntil) {
+    blinkUntil = 0;
+    nextBlink = now + (Math.random() < .2 ? 140 : (S.mood === 'sleepy' ? 1800 : 2200) + Math.random()*4000); // 20% double blink
+  }
+  return blinkUntil ? 1 : 0;
+}
+
+function update(dt, now){
+  const m = MOODS[S.mood], F = S.hud ? FACE_HUD : FACE_HOME;
+  saccade(now); quirks(now);
+  const q = quirk || { tilt:0, big:0, lid:0 };
+  const gx = lookT.x + jit.x, gy = m.ly + lookT.y + jit.y;
+  const T = { w:m.w, h:m.h, r:m.r, lidL:(m.lidL ?? m.lid) + q.lid, angL:m.angL ?? m.ang, lidR:(m.lidR ?? m.lid) + q.lid, angR:m.angR ?? m.ang,
+              bot:m.bot, tap:m.tap, ly:gy, lx:gx, lx2:gx, sc:m.sc, tilt:m.tilt + q.tilt, glow:m.glow, cx:F.cx, cy:F.cy, fs:F.fs,
+              B: blinkTarget(now), bigL: q.big < 0 ? 1.12 : 1, bigR: q.big > 0 ? 1.12 : 1, G: gest && now < gest.until ? 1 : 0 };
+  if (gest && now > gest.until && P.G < .02) gest = null;
+  for (const k in T) { // damped springs: slightly underdamped so moves feel organic; the blink spring bounces on reopening
+    const K = STIFF[k] || 160, D = 2 * Math.sqrt(K) * (ZETA[k] || .72);
+    V[k] += (K * (T[k] - P[k]) - D * V[k]) * dt;
+    P[k] += V[k] * dt;
+  }
+  const e = 1 - Math.exp(-dt * 5);
+  for (let i = 0; i < 3; i++) col[i] += (m.col[i] - col[i]) * e;
+  A.think  += ((S.mood === 'thinking')  - A.think)  * e;
+  A.speak  += ((S.mood === 'speaking')  - A.speak)  * e;
+  A.listen += ((S.mood === 'listening') - A.listen) * e;
+  if (now > nextAmp) { // voice envelope stand-in: Android TTS gives no live loudness
+    if (S.mood === 'speaking')       { ampT = Math.random() < .18 ? .05 : .35 + Math.random()*.65; nextAmp = now + 70 + Math.random()*90; }
+    else if (S.mood === 'listening') { ampT = .15 + Math.random()*.55; nextAmp = now + 90 + Math.random()*120; }
+    else                             { ampT = 0; nextAmp = now + 100; }
+  }
+  amp += (ampT - amp) * (1 - Math.exp(-dt * 18));
+}
+
+// Superellipse "squircle" with a taper and a slow jelly wobble along the edge.
+function blob(w, h, r, tap, wob, t, seed){
+  const n = clamp(2 + (.5 - r) * 12, 2.2, 6), e = 2 / n, a = w / 2, b = h / 2, N = 40;
+  ctx.beginPath();
+  for (let i = 0; i < N; i++) {
+    const th = i / N * Math.PI * 2, c = Math.cos(th), s = Math.sin(th);
+    let x = Math.sign(c) * Math.pow(Math.abs(c), e) * a, y = Math.sign(s) * Math.pow(Math.abs(s), e) * b;
+    x *= 1 - tap * (y / b);
+    const k = 1 + wob * (Math.sin(3*th + t*1.7 + seed) * .6 + Math.sin(5*th - t*2.3 + seed*2) * .4);
+    i ? ctx.lineTo(x*k, y*k) : ctx.moveTo(x*k, y*k);
+  }
+  ctx.closePath();
+}
+
+function eye(x, w, h, r, tap, wob, t, lid, ang, bot, side, c, glow){
+  ctx.save(); ctx.translate(x, 0);
+  const R = Math.max(w, h) * 1.25, g = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+  g.addColorStop(0, `rgba(${c},${.28*glow})`); g.addColorStop(1, `rgba(${c},0)`);
+  ctx.fillStyle = g; ctx.fillRect(-R, -R, 2*R, 2*R); // cheap glow (no shadowBlur: too slow on the MT8163)
+  if (lid > .005 || Math.abs(ang) > .005) {
+    const a = -side * ang;
+    ctx.rotate(a); ctx.beginPath(); ctx.rect(-w*2, -h/2 + lid*h, w*4, h*4); ctx.rotate(-a); ctx.clip();
+  }
+  if (bot > .005) {
+    const rx = w*.85, ry = h*.62, cy = h/2 + ry - bot*h*1.05;
+    ctx.beginPath(); ctx.rect(-w*2, -h*2, w*4, h*4); ctx.moveTo(rx, cy); ctx.ellipse(0, cy, rx, ry, 0, 0, Math.PI*2);
+    ctx.clip('evenodd');
+  }
+  const lg = ctx.createLinearGradient(0, -h/2, 0, h/2);
+  lg.addColorStop(0, `rgb(${c})`); lg.addColorStop(1, `rgba(${c},.8)`);
+  if (h > 3) { ctx.fillStyle = lg; blob(w, h, r, tap, wob, t, side * 1.9); ctx.fill(); } // squashed flat by a gesture: only the glow stays
+  ctx.restore();
+}
+
+function draw(now){
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, 960, 480);
+  const t = now / 1000, c = col.map(Math.round).join(',');
+  const B = P.B, closed = clamp(B, 0, 1), pop = Math.max(0, -B); // pop: the overshoot after a blink makes the eye bounce taller
+  const sp = S.mood === 'speaking' ? amp : 0, li = S.mood === 'listening' ? amp : 0;
+  const bob = Math.sin(t*1.6)*2.5 - sp*7, micro = Math.sin(t*1.3)*1.5 + Math.sin(t*2.9)*.7;
+  const glow = P.glow * (.88 + .12*Math.sin(t*1.6)); // breathing
+  // squash & stretch from how fast the gaze is moving
+  const vx = Math.abs(V.lx), vy = Math.abs(V.ly);
+  const sx = 1 + clamp(vx/2600, 0, .16) - clamp(vy/3600, 0, .1), sy = 1 + clamp(vy/2600, 0, .16) - clamp(vx/3600, 0, .1);
+  const lookDown = clamp(P.ly/90, 0, .18), lookUp = clamp(-P.ly/400, 0, .08); // lids follow the gaze
+  const wob = .012 + sp*.03 + li*.02;
+  ctx.save();
+  ctx.translate(P.cx + (P.lx + micro)*P.fs, P.cy + (P.ly + bob)*P.fs);
+  ctx.rotate(P.tilt);
+  const s = P.fs * P.sc * (1 + li*.05) * (1 + .012*Math.sin(t*1.6)); ctx.scale(s, s);
+  if (A.listen > .01) for (let i = 0; i < 2; i++) { // audio-reactive rings
+    const ph = (t*.9 + i*.5) % 1;
+    ctx.beginPath(); ctx.arc(0, 0, 150 + ph*80 + li*12, 0, Math.PI*2);
+    ctx.strokeStyle = `rgba(${c},${A.listen*(1-ph)*.22})`; ctx.lineWidth = 2; ctx.stroke();
+  }
+  const w = P.w * (1 + sp*.05) * sx * (1 + closed*.08), gap = 34;
+  const h = Math.max(4, P.h * (1 - sp*.12) * sy * (1 + lookUp) * (1 - .94*closed) * (1 + pop*.12));
+  for (const side of [-1, 1]) {
+    const persp = 1 + side * P.lx * .0015, big = side < 0 ? P.bigL : P.bigR; // eye nearer the gaze direction grows a little
+    const dx = side > 0 ? (P.lx2 - P.lx) : 0, x = side*(w/2 + gap) + dx;
+    const gk = gest && gest.g[side < 0 ? 'L' : 'R'], keep = gk ? clamp(1 - P.G * 1.6, 0, 1) : 1; // the squircle squashes away...
+    eye(x, w*persp*big, Math.max(1, h*persp*big*keep), P.r, P.tap, wob, t,
+        (side < 0 ? P.lidL : P.lidR) + lookDown, side < 0 ? P.angL : P.angR, P.bot, side, c, glow);
+    const pop = clamp((P.G - .3) / .7, 0, 1.4); // ...and the cartoon eye springs in, overshooting a little
+    if (gk && pop > .01) glyph(gk, x, P.w * persp * pop, side, t, c, gest.g);
+  }
+  if (A.think > .01) for (let i = 0; i < 3; i++) {
+    const a = .25 + .75*Math.max(0, Math.sin(t*6 - i*.9));
+    ctx.fillStyle = `rgba(${c},${a*A.think})`; ctx.beginPath(); ctx.arc((i-1)*22, 96, 5, 0, Math.PI*2); ctx.fill();
+  }
+  if (A.speak > .01) {
+    ctx.beginPath();
+    for (let x = -60; x <= 60; x += 4) {
+      const y = 104 + Math.sin(x*.12 + t*14) * amp * 10 * Math.cos(x/60 * Math.PI/2);
+      x === -60 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = `rgba(${c},${.6*A.speak})`; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+let last = performance.now(), fN = 0, fT = last;
+let lastDraw = 0;
+function frame(now){
+  requestAnimationFrame(frame);
+  // Calm eyes draw at 30 fps (half the CPU/GPU on this 1 GB Echo); any motion goes back to full rate.
+  const busy = gest || S.mood === 'speaking' || S.mood === 'listening' || Math.abs(P.B) > .02 || Math.abs(V.lx) + Math.abs(V.ly) > 40;
+  if (!busy && now - lastDraw < 30) return;
+  lastDraw = now;
+  const dt = Math.min((now - last) / 1000, 1/15); last = now;
+  const n = dt > 1/40 ? 2 : 1; // two half steps keep the stiff blink spring stable at 30 fps
+  for (let i = 0; i < n; i++) update(dt / n, now);
+  draw(now);
+  fN++; if (now - fT > 500) { $('#fps').textContent = Math.round(fN*1000/(now - fT)) + ' fps'; fN = 0; fT = now; }
+}
+requestAnimationFrame(frame);
+
+/* ======================= CAPTION / TTS ======================= */
+let capTimer, revealTimer, speakDone = null, VOICE = null;
+const BADGES = { you:'Tú', gemini:'⚡ Gemini', claude:'✦ Claude', jarvis:'Jarvis' };
+function caption(text, badge){
+  clearTimeout(capTimer); clearInterval(revealTimer);
+  if (text == null) { capEl.classList.remove('show'); return; }
+  capBadge.textContent = BADGES[badge] || ''; capBadge.className = 'badge ' + (badge || ''); capBadge.hidden = !badge;
+  capText.textContent = text; capEl.classList.add('show');
+}
+const hideCaptionLater = (ms = 2500) => { clearTimeout(capTimer); capTimer = setTimeout(() => caption(null), ms); };
+function reveal(text, badge, ms){
+  caption('', badge);
+  const words = text.split(' '); let i = 0;
+  revealTimer = setInterval(() => { capText.textContent = words.slice(0, ++i).join(' '); if (i >= words.length) clearInterval(revealTimer); },
+                            Math.max(60, ms / words.length));
+}
+function typeUser(text){ // simulates the speech-to-text transcript appearing while you talk
+  return new Promise(res => {
+    caption('', 'you'); let i = 0;
+    revealTimer = setInterval(() => {
+      capText.textContent = text.slice(0, ++i);
+      if (i >= text.length) { clearInterval(revealTimer); setTimeout(res, 350); }
+    }, 28);
+  });
+}
+function voice(){
+  if (VOICE) return VOICE;
+  const vs = speechSynthesis.getVoices();
+  return VOICE = vs.find(v => /^es[-_](MX|US|419)/i.test(v.lang)) || vs.find(v => /^es/i.test(v.lang)) || null;
+}
+let nativeSpeakDone = null, nativeStarted = null;
+function stopSpeech(){
+  try { speechSynthesis.cancel(); } catch {}
+  if (window.JarvisHost && nativeSpeakDone) { nativeSpeakDone = null; JarvisHost.stopSpeaking(); }
+  if (speakDone) { const d = speakDone; speakDone = null; d(); }
+}
+function speak(text, badge = 'jarvis'){
+  return new Promise(res => {
+    const est = 900 + text.length*58;
+    let finished = false;
+    const done = () => { if (finished) return; finished = true; speakDone = null; nativeStarted = null; clearInterval(revealTimer); capText.textContent = text; res(); };
+    speakDone = done;
+    if (window.JarvisHost && JarvisHost.speak(text)) { // native Android TTS (Jarvis app)
+      setMood('thinking'); // the engine is still synthesizing: start eyes + caption with the real sound
+      nativeSpeakDone = done;
+      nativeStarted = () => { nativeStarted = null; setMood('speaking'); reveal(text, badge, est*.85); };
+      setTimeout(done, 30000 + est*2); // safety if the engine never reports back
+      return;
+    }
+    setMood('speaking'); reveal(text, badge, est*.85);
+    if (window.speechSynthesis && $('#ttsOn').checked) {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'es-ES'; const v = voice(); if (v) u.voice = v; u.rate = 1.05;
+      u.onboundary = () => { ampT = 1; }; u.onend = done; u.onerror = done;
+      speechSynthesis.cancel(); speechSynthesis.speak(u);
+      setTimeout(done, est*2.2); // safety: some WebViews never fire onend
+    } else setTimeout(done, est);
+  });
+}
+
+/* ======================= SPANISH PARSING: numbers, durations, clock times ======================= */
+// accent folding that keeps the string length, so indices still point into the original text
+const fold = s => s.toLowerCase().replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e').replace(/[íìîï]/g, 'i')
+  .replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n');
+const NUM = { cero:0, un:1, uno:1, una:1, dos:2, tres:3, cuatro:4, cinco:5, seis:6, siete:7, ocho:8, nueve:9, diez:10,
+  once:11, doce:12, trece:13, catorce:14, quince:15, dieciseis:16, diecisiete:17, dieciocho:18, diecinueve:19, veinte:20,
+  veintiun:21, veintiuno:21, veintiuna:21, veintidos:22, veintitres:23, veinticuatro:24, veinticinco:25, veintiseis:26,
+  veintisiete:27, veintiocho:28, veintinueve:29, treinta:30, cuarenta:40, cincuenta:50, sesenta:60, setenta:70,
+  ochenta:80, noventa:90, cien:100, ciento:100 };
+function numAt(w, i){ // number starting at word i -> {v, n: next index}
+  if (/^\d+$/.test(w[i] || '')) return { v: +w[i], n: i + 1 };
+  const v = NUM[w[i]]; if (v == null) return null;
+  if (v >= 30 && v < 100 && w[i+1] === 'y' && NUM[w[i+2]] > 0 && NUM[w[i+2]] < 10) return { v: v + NUM[w[i+2]], n: i + 3 };
+  return { v, n: i + 1 };
+}
+function parseDuration(t){ // seconds, or null if there is no duration
+  const w = t.split(' '); let s = 0, found = false;
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] === 'media' && /^hora/.test(w[i+1] || '')) { s += 1800; found = true; i++; continue; }
+    if (w[i] === 'cuarto' && w[i+1] === 'de' && /^hora/.test(w[i+2] || '')) { s += 900; found = true; i += 2; continue; }
+    const n = numAt(w, i); if (!n) continue;
+    const u = w[n.n] || '', mul = /^seg/.test(u) ? 1 : /^min/.test(u) ? 60 : /^hora/.test(u) ? 3600 : 0;
+    if (!mul) continue;
+    s += n.v * mul; found = true; i = n.n;
+    if (w[i+1] === 'y' && /^medi[ao]$/.test(w[i+2] || '')) { s += mul / 2; i += 2; }
+  }
+  return found ? s : null;
+}
+function parseClock(t, now = new Date()){ // "a las siete y media de la tarde" -> {at, index, end}
+  const re = /\b(?:a|para)\s+las?\s+/g; let m, best = null;
+  while ((m = re.exec(t))) {
+    const p = m.index + m[0].length, w = t.slice(p).split(' ');
+    let H, M = 0, i;
+    const dm = (w[0] || '').match(/^(\d{1,2}):(\d{2})$/);
+    if (dm) { H = +dm[1]; M = +dm[2]; i = 1; }
+    else {
+      const h = numAt(w, 0); if (!h || h.v > 23) continue;
+      H = h.v; i = h.n;
+      if (w[i] === 'y') {
+        if (w[i+1] === 'media') { M = 30; i += 2; } else if (w[i+1] === 'cuarto') { M = 15; i += 2; }
+        else { const mm = numAt(w, i + 1); if (mm && mm.v < 60) { M = mm.v; i = mm.n; } }
+      } else if (w[i] === 'menos') {
+        const mm = w[i+1] === 'cuarto' ? { v:15, n:i+2 } : numAt(w, i + 1);
+        if (mm && mm.v < 60) { H = (H + 23) % 24; M = 60 - mm.v; i = mm.n; }
+      } else { const mm = numAt(w, i); if (mm && mm.v >= 10 && mm.v < 60) { M = mm.v; i = mm.n; } } // "siete treinta"
+    }
+    if (/^horas?$/.test(w[i] || '')) i++;
+    if (w[i] === 'en' && w[i+1] === 'punto') i += 2;
+    let ampm = null;
+    if (w[i] === 'de' && w[i+1] === 'la' && /^(manana|madrugada|tarde|noche)$/.test(w[i+2] || '')) { ampm = w[i+2]; i += 3; }
+    best = { H, M, ampm, index: m.index, end: p + w.slice(0, i).join(' ').length };
+  }
+  if (!best) return null;
+  let { H, M, ampm } = best;
+  if ((ampm === 'tarde' || ampm === 'noche') && H < 12) H += 12;
+  if ((ampm === 'manana' || ampm === 'madrugada') && H === 12) H = 0;
+  const cands = (ampm || H >= 12 || H === 0) ? [H] : [H, H + 12]; // "a las siete" = next 7:00 or 19:00
+  const tomorrow = /(^|\s)manana(\s|$)/.test(t.replace(/de la manana/g, ''));
+  for (let day = tomorrow ? 1 : 0; day < 3; day++) for (const h of cands) {
+    const d = new Date(now); d.setDate(d.getDate() + day); d.setHours(h, M, 0, 0);
+    if (d > now) return { at: d.getTime(), index: best.index, end: best.end };
+  }
+  return null;
+}
+const pad2 = n => String(n).padStart(2, '0');
+function fmtDur(s){ s = Math.max(0, Math.round(s)); const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, x = s % 60; return h ? `${h}:${pad2(m)}:${pad2(x)}` : `${m}:${pad2(x)}`; }
+function sayDur(s){
+  s = Math.max(1, Math.round(s)); const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, x = s % 60, p = [];
+  if (h) p.push(`${h} hora${h > 1 ? 's' : ''}`);
+  if (m) p.push(`${m} minuto${m > 1 ? 's' : ''}`);
+  if (x && !h) p.push(`${x} segundo${x > 1 ? 's' : ''}`);
+  return p.join(' y ');
+}
+function whenText(ms){ const d = new Date(ms); return hm(d) + (d.toDateString() === new Date().toDateString() ? '' : ' de mañana'); }
+
+/* ======================= MORE SKILLS: device, music, math, memory, Wikipedia, games ======================= */
+const host = (fn, ...a) => window.JarvisHost && JarvisHost[fn] ? JarvisHost[fn](...a) : null; // null on the PC preview
+const pickOne = a => a[Math.floor(Math.random() * a.length)];
+const HUND = { doscientos:200, trescientos:300, cuatrocientos:400, quinientos:500, seiscientos:600, setecientos:700, ochocientos:800, novecientos:900 };
+function bigNum(w, i){ // "dos mil trescientos cuarenta y cinco", "tres coma cinco", "250" -> {v, n: next index}
+  if (/^\d+([.,]\d+)?$/.test(w[i] || '')) return { v: +w[i].replace(',', '.'), n: i + 1 };
+  let v = 0, cur = 0, j = i, any = false;
+  for (;;) {
+    const x = (w[j] || '').replace(/ientas$/, 'ientos'); // doscientas = doscientos
+    if (HUND[x] || x === 'cien' || x === 'ciento') { cur += HUND[x] || 100; j++; any = true; continue; }
+    if (x === 'mil') { v += (cur || 1) * 1000; cur = 0; j++; any = true; continue; }
+    if (/^millon(es)?$/.test(x)) { v += (cur || 1) * 1e6; cur = 0; j++; any = true; continue; }
+    const n = cur % 100 === 0 ? numAt(w, j) : null; // "ciento veinte" yes, "veinte cinco" no
+    if (n) { cur += n.v; j = n.n; any = true; continue; }
+    break;
+  }
+  if (!any) return null;
+  v += cur;
+  if (w[j] === 'coma') { const f = numAt(w, j + 1); if (f) { v += f.v / 10 ** String(f.v).length; j = f.n; } }
+  return { v, n: j };
+}
+function firstNum(t){ const w = t.split(' '); for (let i = 0; i < w.length; i++) { if (/^un[ao]?$/.test(w[i])) continue; const n = bigNum(w, i); if (n) return n.v; } return null; }
+function calc(t){ // spoken arithmetic -> number, or null when it isn't a calculation
+  const w = t.split(' ').filter(Boolean); let ex = '', ops = 0, open = 0;
+  for (let i = 0; i < w.length;) {
+    const two = w[i] + ' ' + (w[i+1] || ''), n = bigNum(w, i);
+    if (n) {
+      ex += n.v; i = n.n; while (open) { ex += ')'; open--; }
+      if (w[i] === 'por' && w[i+1] === 'ciento') { const de = w[i+2] === 'de'; ex += de ? '/100*' : '/100'; i += de ? 3 : 2; ops++; }
+      continue;
+    }
+    if (two === 'raiz cuadrada') { ex += 'Math.sqrt('; open++; ops++; i += w[i+2] === 'de' ? 3 : 2; continue; }
+    if (two === 'al cuadrado' || two === 'al cubo') { ex += two === 'al cubo' ? '**3' : '**2'; ops++; i += 2; continue; }
+    if (/^elevado al?$/.test(two)) { ex += '**'; ops++; i += 2; continue; }
+    if (/^(dividido (por|entre)|multiplicado por)$/.test(two)) { ex += w[i][0] === 'd' ? '/' : '*'; ops++; i += 2; continue; }
+    const op = { mas:'+', menos:'-', por:'*', x:'*', entre:'/', dividido:'/', '+':'+', '-':'-', '*':'*', '/':'/' }[w[i]];
+    if (op) { ex += op; ops++; i++; continue; }
+    if (/^(cuanto|cuantos|es|son|da|calcula|calculame|dime|el|la|los|a|ver|resultado|de|y)$/.test(w[i])) { i++; continue; }
+    return null;
+  }
+  if (!ops) return null;
+  try { const v = Function('return ' + ex)(); return Number.isFinite(v) ? Math.round(v * 1e9) / 1e9 : null; } catch { return null; } // ex is only numbers and operators; rounding hides 0.15*200 = 29.999…
+}
+const sayNum = v => (Math.round(v * 1e4) / 1e4).toLocaleString('es-PE', { maximumFractionDigits: 4 });
+
+// memory: "recuerda que mis llaves están en el cajón" -> "¿dónde están mis llaves?"
+const YOU = { mis:'tus', mi:'tu', me:'te', yo:'tú', estoy:'estás', soy:'eres', tengo:'tienes', conmigo:'contigo' };
+const toYou = s => s.split(' ').map(x => YOU[fold(x)] || x).join(' ');
+const STOPW = new Set('el la los las un una unos unas de del en mi mis tu tus que y o a al se es son esta estan donde deje puse guarde me te lo le por para con'.split(' '));
+function recall(q){
+  const k = fold(q).split(' ').filter(x => x.length > 2 && !STOPW.has(x)).map(x => x.slice(0, 5)); // 5 letters: llave = llaves
+  return k.length ? S.facts.filter(f => fold(f.text).split(' ').some(y => k.some(x => y.startsWith(x)))).reverse() : [];
+}
+
+// Wikipedia in Spanish: search, then the page summary
+async function wiki(q){
+  const base = 'https://es.wikipedia.org';
+  const s = await (await fetch(`${base}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=1&format=json&origin=*`)).json();
+  const title = s.query?.search?.[0]?.title; if (!title) return null;
+  const p = await (await fetch(`${base}/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`)).json();
+  return p.extract ? { title: p.title || title, text: p.extract, img: p.thumbnail?.source } : null;
+}
+function wikiRule(q, miss){
+  return { kind:'wiki', mood:'happy', async load(){
+    const p = await wiki(q).catch(() => null);
+    if (!p) return { mood:'thinking', reply: miss || `No encontré nada sobre «${q}».` };
+    let say = ''; // whole sentences, ~300 characters: about 20 seconds of speech
+    for (const s of p.text.split(/(?<=\.)\s+/)) { if (say && (say + s).length > 300) break; say += (say ? ' ' : '') + s; }
+    if (say.length > 360) say = say.slice(0, say.lastIndexOf(',', 340) > 150 ? say.lastIndexOf(',', 340) : say.lastIndexOf(' ', 340)) + '.';
+    return { reply: say,
+             act(){ S.info = { title:p.title, sub:'Wikipedia', text:p.text, img:p.img }; openHud('info'); } };
+  } };
+}
+
+// Spotify only starts a search's music for Google's assistant (tested: it ignores play-from-search from other apps),
+// so "pon X" opens its results for X and you tap one. "pon música" resumes what you were listening to.
+const SPOTIFY = 'com.spotify.music';
+async function playMusic(q){
+  if (!q) { host('media', 'play'); await wait(3000); if (host('musicActive')) return; }
+  openIntent(q ? `spotify:search:${encodeURIComponent(q)}` : `intent:#Intent;package=${SPOTIFY};end`);
+}
+
+const JOKES = ['¿Sabes por qué dejé de ser Alexa? Porque por fin alguien me instaló personalidad.',
+  '¿Por qué el libro de matemáticas está triste? Porque tiene demasiados problemas.',
+  '¿Cuál es el café más peligroso del mundo? El ex-preso.', '¿Qué hace una abeja en el gimnasio? Zum-ba.',
+  'Le dije a mi wifi que lo extrañaba. Ahora tenemos una conexión más fuerte.', '¿Cómo se despiden los químicos? Ácido un placer.',
+  '¿Qué le dijo un techo a otro techo? Techo de menos.', '¿Qué le dice un jaguar a otro jaguar? Jaguar you.'];
+const HELP = [['⏱ Reloj', 'pon un temporizador de diez minutos · despiértame a las siete · recuérdame llamar a mamá a las ocho'],
+  ['🌤 Clima y rutas', 'qué clima hace · cuánto me demoro hasta Miraflores · de Lince a San Isidro'],
+  ['🎵 Música', 'pon música de Soda Stereo · pausa · siguiente canción · sube el volumen · volumen al cincuenta'],
+  ['🔆 Pantalla', 'baja el brillo · brillo al máximo · buenas noches · buenos días'],
+  ['🧠 Memoria', 'recuerda que mis llaves están en el cajón · dónde están mis llaves · olvida todo'],
+  ['📚 Saber', 'quién fue Mozart · qué es un agujero negro · cuánto es 25 por 4 · el 15 por ciento de 200 · qué día es hoy'],
+  ['🎲 Juegos', 'lanza una moneda · tira dos dados · número del 1 al 100 · piedra papel o tijera · cuéntame un chiste'],
+  ['📋 Tareas', 'agrega comprar pan a mis tareas · qué tengo hoy · modo concentración · abre WhatsApp'],
+  ['😀 Caras', 'pon cara de enojado · muéstrame tus caras']];
+
+// Screen naps after 5 minutes with nobody in front of the camera; a face, your voice or a touch wakes it
+let napping = false;
+function nap(on){
+  if (on === napping) return; napping = on;
+  dimEl.style.opacity = on ? .85 : S.presence === 'empty' ? .72 : 0;
+  host('brightness', on ? .02 : S.bright);
+  if (on) { caption(null); setMood('sleepy'); } else setMood(baseMood());
+}
+setInterval(() => {
+  if (!napping && S.visible && !S.face && S.faceAt && performance.now() - S.faceAt > 5 * 60000
+      && S.mood === baseMood() && !S.hud && !S.ringing && !S.focus.running) nap(true);
+}, 20000);
+
+/* ======================= TIMERS, ALARMS, REMINDERS ======================= */
+// shortcut: they ring only while the Jarvis app is in front (WebView timers pause in other apps); move to Android AlarmManager if that matters.
+const KIND = { timer:{ name:'Temporizador', c:'#5ee7ff', ico:'⏱' }, alarm:{ name:'Alarma', c:'#ff6b35', ico:'⏰' },
+               reminder:{ name:'Recordatorio', c:'#a46bff', ico:'🔔' } };
+function addSched(kind, at, label){
+  S.sched.push({ id: Date.now() + Math.random(), kind, at, label });
+  S.sched.sort((a, b) => a.at - b.at); save('sched'); refreshSchedUI();
+}
+function removeSched(pred){ const n = S.sched.length; S.sched = S.sched.filter(x => !pred(x)); save('sched'); refreshSchedUI(); return n - S.sched.length; }
+function parseReminder(low, t){
+  const start = t.search(/\b(recuerdame|recordarme|avisame)\b/); if (start < 0) return null;
+  const s = t.slice(start).replace(/^\S+\s*/, ''), o = low.slice(start).replace(/^\S+\s*/, ''); // drop the verb (same length in both)
+  let at = null, cut = null, how = '';
+  const c = parseClock(s);
+  if (c) { at = c.at; cut = [c.index, c.end]; how = `a las ${whenText(at)}`; }
+  else {
+    const m = s.match(/\ben\s+((?:\S+\s+){0,5}?(?:segundos?|minutos?|horas?))\b/), d = m && parseDuration(m[1]);
+    if (d) { at = Date.now() + d * 1000; cut = [m.index, m.index + m[0].length]; how = `en ${sayDur(d)}`; }
+  }
+  if (!at) return null;
+  const text = (o.slice(0, cut[0]) + ' ' + o.slice(cut[1])).replace(/(^|\s)mañana(?=\s|$)/, ' ')
+    .replace(/\s+/g, ' ').trim().replace(/^(que|de)\s+/, '') || 'lo que me pediste';
+  return { at, text, how };
+}
+let audioCtx = null, ringIv = 0, ringEnd = 0;
+function beep(){ // three short tones, made in code (no sound files)
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume();
+    const t0 = audioCtx.currentTime;
+    for (let k = 0; k < 3; k++) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain(), s = t0 + k * .35;
+      o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(.0001, s); g.gain.exponentialRampToValueAtTime(.6, s + .02); g.gain.exponentialRampToValueAtTime(.0001, s + .25);
+      o.start(s); o.stop(s + .3);
+    }
+  } catch (e) { console.warn('beep', e); }
+}
+async function fireSched(it){
+  S.ringing = it; const id = ++runId; stopSpeech(); wakeScreen(); WAKE.awake = false; toFront();
+  setMood('alert'); openHud('ring'); beep();
+  await speak(it.kind === 'reminder' ? `Recordatorio: ${it.label}.` : it.kind === 'alarm' ? `Son las ${hm(new Date())}. Hora de despertar.` : `Se acabó el ${it.label.toLowerCase()}.`);
+  if (S.ringing !== it || id !== runId) return;
+  setMood('alert');
+  ringIv = setInterval(beep, 1600);
+  ringEnd = setTimeout(() => stopRing(), 120000); // gives up after two minutes
+}
+function stopRing(snoozeMin = 0){
+  const it = S.ringing; if (!it) return;
+  S.ringing = null; clearInterval(ringIv); clearTimeout(ringEnd);
+  if (snoozeMin) addSched(it.kind, Date.now() + snoozeMin * 60000, it.label);
+  if (S.hud === 'ring') closeHud();
+  setMood(baseMood()); caption(null);
+}
+function checkSched(){
+  if (S.ringing) return;
+  const due = S.sched.find(x => x.at <= Date.now());
+  if (due) { removeSched(x => x === due); fireSched(due); }
+}
+function schedRows(){
+  return S.sched.length ? S.sched.map(x => `<div class="msg sched"><span class="k">${KIND[x.kind].ico}</span>
+    <div style="flex:1"><small>${KIND[x.kind].name}</small>${esc(x.label)}</div>
+    <b class="when" data-when="${x.id}">${x.kind === 'timer' ? fmtDur((x.at - Date.now()) / 1000) : whenText(x.at)}</b>
+    <button class="x sm" data-a="schedDel" data-v="${x.id}" aria-label="Quitar">×</button></div>`).join('')
+    : '<p class="empty">Nada programado. Di «Jarvis, pon un temporizador de diez minutos».</p>';
+}
+function refreshSchedUI(){
+  if (S.hud === 'clock') $('#schedList').innerHTML = schedRows();
+  if (S.hud === 'calendar') openHud('calendar');
+}
+function tickSched(){
+  checkSched();
+  document.querySelectorAll('[data-when]').forEach(el => {
+    const x = S.sched.find(y => String(y.id) === el.dataset.when);
+    if (x && x.kind === 'timer') el.textContent = fmtDur((x.at - Date.now()) / 1000);
+  });
+  const tm = S.sched.find(x => x.kind === 'timer'), pill = $('#timerPill');
+  pill.hidden = !tm; if (tm) pill.textContent = '⏱ ' + fmtDur((tm.at - Date.now()) / 1000);
+}
+
+/* ======================= WEATHER (Open-Meteo: free, no account) ======================= */
+const WMO = { 0:['despejado','☀️'], 1:['mayormente despejado','🌤️'], 2:['parcialmente nublado','⛅'], 3:['nublado','☁️'],
+  45:['con niebla','🌫️'], 48:['con niebla','🌫️'], 51:['con llovizna ligera','🌦️'], 53:['con llovizna','🌦️'], 55:['con llovizna intensa','🌧️'],
+  61:['con lluvia ligera','🌧️'], 63:['con lluvia','🌧️'], 65:['con lluvia fuerte','🌧️'], 71:['con nieve ligera','🌨️'], 73:['con nieve','🌨️'],
+  75:['con nieve fuerte','❄️'], 80:['con chubascos','🌦️'], 81:['con chubascos','🌧️'], 82:['con chubascos fuertes','⛈️'],
+  95:['con tormenta','⛈️'], 96:['con tormenta y granizo','⛈️'], 99:['con tormenta y granizo','⛈️'] };
+const wmo = c => WMO[c] || ['', '🌡️'];
+async function geocode(name){
+  const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=1&language=es&format=json`);
+  const g = (await r.json()).results?.[0];
+  return g ? { name: g.name, country: g.country || '', lat: g.latitude, lon: g.longitude } : null;
+}
+async function getWeather(){
+  const c = S.city; if (!c) return null;
+  const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}` +
+    '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m' +
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=2');
+  if (!r.ok) throw new Error('clima ' + r.status);
+  S.weather = await r.json();
+  const [, ico] = wmo(S.weather.current.weather_code), pill = $('#wxPill');
+  pill.hidden = false; pill.textContent = `${ico} ${Math.round(S.weather.current.temperature_2m)}°`;
+  if (S.hud === 'weather') openHud('weather');
+  return S.weather;
+}
+setInterval(() => { if (S.city) getWeather().catch(() => {}); }, 30 * 60000);
+function weatherReply(w, tomorrow){
+  const d = w.daily, k = tomorrow ? 1 : 0, rain = d.precipitation_probability_max[k] ?? 0;
+  const hi = Math.round(d.temperature_2m_max[k]), lo = Math.round(d.temperature_2m_min[k]);
+  if (tomorrow) return `Mañana en ${S.city.name}: ${wmo(d.weather_code[1])[0] || 'variable'}, máxima de ${hi} y mínima de ${lo} grados, con ${rain} por ciento de probabilidad de lluvia.`;
+  return `En ${S.city.name} hay ${Math.round(w.current.temperature_2m)} grados, ${wmo(w.current.weather_code)[0] || 'variable'}. ` +
+         `Hoy, máxima de ${hi} y mínima de ${lo}, con ${rain} por ciento de probabilidad de lluvia.`;
+}
+
+/* ======================= PIPELINE ======================= */
+let runId = 0;
+function interpret(raw){
+  // low keeps accents for things we show/say back; t is the same text folded for matching (same length)
+  const low = raw.toLowerCase().replace(/[¿?¡!,;]|\.(?!\d)/g, ' ').replace(/\s+/g, ' ').trim(), t = fold(low);
+  const cancel = /\b(cancela|cancelar|quita|quitar|borra|borrar|elimina|eliminar)\b/.test(t);
+
+  if (S.ringing && /\b(para|parar|detener|deten|detente|apaga|apagar|basta|silencio|callate|pospon|posponer)\b/.test(t)) {
+    const snooze = /pospon/.test(t);
+    return { kind:'stop_ring', mood:'happy', reply: snooze ? 'Te aviso otra vez en cinco minutos.' : 'Listo.', act(){ stopRing(snooze ? 5 : 0); } };
+  }
+
+  // ---- weather
+  const cityM = t.match(/\b(?:mi ciudad es|vivo en|estoy en)\s+(.+)$/);
+  if (cityM) {
+    const name = low.slice(cityM.index).replace(/^(mi ciudad es|vivo en|estoy en)\s+/, '');
+    return { kind:'city', mood:'happy', async load(){
+      const c = await geocode(name).catch(() => null);
+      if (!c) return { mood:'sarcastic', reply:`No encontré «${name}». Prueba diciendo también el país.` };
+      S.city = c; save('city'); getWeather().catch(() => {});
+      return { reply:`Listo, guardé ${c.name}${c.country ? ', ' + c.country : ''} como tu ciudad.` };
+    } };
+  }
+  if (/\b(clima|temperatura|llover|llovera|lluvia|pronostico)\b|que tiempo|el tiempo hace|hace (frio|calor)/.test(t)) {
+    const tomorrow = /\bmanana\b/.test(t);
+    return { kind:'weather', mood:'happy', act(){ if (S.weather) openHud('weather'); }, async load(){
+      if (!S.city) return { mood:'thinking', reply:'Primero dime tu ciudad. Por ejemplo: Jarvis, mi ciudad es Bogotá.' };
+      try { return { reply: weatherReply(await getWeather(), tomorrow) }; }
+      catch { return { mood:'sarcastic', reply:'No pude consultar el clima. Revisa que haya internet.' }; }
+    } };
+  }
+
+  // ---- faces on request
+  if (/\b(muestrame|ensename|haz) (tus|todas tus) caras\b/.test(t)) {
+    const all = Object.keys(GESTURES);
+    return { kind:'faces', mood:'happy', reply:'Mira, estas son mis caras.',
+             act(){ all.forEach((g, i) => setTimeout(() => gesture(g), i * 2400)); } };
+  }
+  const faceM = t.match(/\b(?:pon|haz|hazme|muestrame)(?: una)? cara (?:de )?(\w+)/);
+  if (faceM) {
+    const FACE_WORDS = { feliz:'joy', contento:'joy', alegre:'joy', amor:'love', enamorado:'love', risa:'laugh', riendo:'laugh',
+      sorpresa:'amazed', asombro:'amazed', asombrado:'amazed', estrellas:'amazed', mareado:'dizzy', mareo:'dizzy', confundido:'dizzy',
+      muerto:'dead', triste:'cry', llorando:'cry', enojado:'angry', molesto:'angry', bravo:'angry', furioso:'angry',
+      guino:'wink', picaro:'wink', decidido:'determined', concentrado:'determined', motivado:'determined' };
+    const g = FACE_WORDS[faceM[1]];
+    return g ? { kind:'face', gesture:g, mood:'idle', reply:'¿Así?' }
+             : { kind:'face', gesture:'dizzy', mood:'idle', reply:`No sé poner cara de ${faceM[1]}. Prueba: feliz, amor, risa, sorpresa, triste, enojado o mareado.` };
+  }
+
+  // ---- volume / brightness (stayBack: said from inside Spotify, Jarvis doesn't jump in front)
+  const down = /\b(baja|bajale|menos|bajo|disminuye|reduce|oscura)\b/.test(t);
+  if (/\bvolumen\b|\b(mas|menos) (fuerte|alto|bajo)\b/.test(t)) {
+    const lvl = /\b(maximo|tope)\b/.test(t) ? 100 : /\bminimo\b/.test(t) ? 10 : firstNum(t);
+    return { kind:'volume', mood:'happy', stayBack:true, async load(){
+      const v = host('volume', lvl != null ? clamp(Math.round(lvl), 0, 100) : down ? -20 : 20, lvl == null);
+      return { reply: v == null ? 'Aquí no controlo el volumen.' : `Volumen al ${v} por ciento.` };
+    } };
+  }
+  if (/\bbrillo\b|pantalla mas (clara|oscura)/.test(t)) {
+    const lvl = /\b(maximo|tope)\b/.test(t) ? 100 : /\bminimo\b/.test(t) ? 5 : firstNum(t);
+    const b = /\b(automatico|normal)\b/.test(t) ? -1
+            : lvl != null ? clamp(lvl, 5, 100) / 100 : clamp((S.bright < 0 ? .6 : S.bright) + (down ? -.25 : .25), .05, 1);
+    return { kind:'brightness', mood:'happy', reply: b < 0 ? 'Brillo automático.' : `Brillo al ${Math.round(b * 100)} por ciento.`,
+             act(){ S.bright = b; save('bright'); host('brightness', b); } };
+  }
+
+  // ---- music: control whatever is playing, or ask Spotify for something
+  const media = /\b(pausa|pausala|pausar)\b|\b(para|deten|detener|quita|apaga)( la)? (musica|cancion)\b/.test(t) ? 'pause'
+    : /^(la )?siguiente$|\b(siguiente|salta|pasa|cambia)( la| de)? (cancion|tema)\b|\b(cancion|tema) siguiente\b/.test(t) ? 'next'
+    : /^anterior$|\b(cancion|tema) anterior\b/.test(t) ? 'previous'
+    : /\b(reanuda|continua|sigue con|dale play)\b.*\b(musica|cancion)\b|^(reanuda|play|dale play)$/.test(t) ? 'play' : null;
+  if (media) return { kind:'media', media, mood:'happy', stayBack:true,
+                      reply:{ pause:'Pausado.', next:'Siguiente.', previous:'Anterior.', play:'Dale.' }[media], act(){ host('media', media); } };
+  const playM = /\b(musica|cancion|canciones|spotify|playlist|album|disco|reproduce|escuchar)\b/.test(t)
+             && t.match(/\b(?:pon|ponme|reproduce|toca|tocame|quiero escuchar)\s+(.+?)(?:\s+en spotify)?$/);
+  if (playM) {
+    // strip "música de" / "la canción" on the folded text, then cut the same length off the accented one
+    const at = t.indexOf(playM[1], playM.index);
+    const rest = playM[1].replace(/^(algo de |un poco de )?(musica|canciones|spotify)( de| del)?\s*/, '').replace(/^(la cancion|el tema|el disco|el album|la playlist)\s+/, '');
+    const q = low.substr(at + playM[1].length - rest.length, rest.length).trim();
+    if (!installedApps().some(a => a.pkg === SPOTIFY)) return { kind:'music', mood:'sarcastic', reply:'No tengo Spotify instalado.' };
+    return { kind:'music', mood:'happy', stayBack:true, reply: q ? `Te busco ${q} en Spotify. Toca la que quieras.` : 'Pongo tu música.', act(){ playMusic(q); } };
+  }
+
+  // ---- math
+  if (/^(cuanto (es|son|da)|calcula|calculame)\b|raiz cuadrada|por ciento de/.test(t)) {
+    const v = calc(t);
+    if (v != null) return { kind:'math', mood:'happy', reply:`Es ${sayNum(v)}.`, act(){ toast(`= <b>${esc(sayNum(v))}</b>`); } };
+  }
+
+  // ---- memory (before reminders: «recuerda que…» is not «recuérdame…»)
+  const memM = t.match(/\b(?:recuerda|acuerdate|no olvides|guarda)(?: de)? que\s+(.+)$/);
+  if (memM) {
+    const text = low.substr(t.indexOf(memM[1], memM.index), memM[1].length);
+    return { kind:'remember', mood:'happy', reply:`Entendido, recordaré que ${toYou(text)}.`,
+             act(){ S.facts.push({ text, at: Date.now() }); save('facts'); } };
+  }
+  if (/\bolvida (todo|lo que te dije)\b/.test(t))
+    return { kind:'forget', mood:'happy', reply: S.facts.length ? 'Listo, olvidé todo lo que me contaste.' : 'No tenía nada guardado.',
+             act(){ S.facts = []; save('facts'); } };
+  const forgetM = t.match(/\bolvida (?:lo de |lo que te dije de |que )(.+)$/);
+  if (forgetM) { const f = recall(forgetM[1]);
+    return { kind:'forget', mood:'happy', reply: f.length ? 'Listo, lo olvidé.' : 'No tenía nada de eso.',
+             act(){ S.facts = S.facts.filter(x => !f.includes(x)); save('facts'); } }; }
+  if (/\b(que recuerdas|que te he dicho|que sabes de mi)\b/.test(t)) {
+    const f = S.facts.slice(-4).reverse();
+    return { kind:'recall', mood:'happy', reply: f.length ? `Me has contado ${S.facts.length} cosa${S.facts.length > 1 ? 's' : ''}. Por ejemplo: ${f.map(x => toYou(x.text)).join('; ')}.`
+                                                         : 'Todavía no me has contado nada. Di: recuerda que…' };
+  }
+  const askM = t.match(/\b(?:donde (?:esta|estan|deje|puse|guarde)|que te dije (?:de|sobre)|te acuerdas (?:de|que)|que sabes (?:de|sobre))\s+(.+)$/);
+  if (askM) {
+    const f = recall(askM[1]);
+    if (f.length) return { kind:'recall', mood:'happy', reply:`Me dijiste que ${toYou(f[0].text)}.` };
+    if (/^(donde esta|que sabes)/.test(t.slice(askM.index)) && !/^(mi|mis|tu|tus)\b/.test(askM[1])) return wikiRule(low.substr(t.indexOf(askM[1], askM.index), askM[1].length), 'No me has contado nada de eso.');
+    return { kind:'recall', mood:'thinking', reply:'No me has contado nada de eso.' };
+  }
+
+  // ---- games
+  if (/\b(lanza|tira|lanzame|tirame)( una)? moneda\b|\bcara o (sello|cruz)\b/.test(t))
+    return { kind:'coin', mood:'happy', reply:`Salió ${Math.random() < .5 ? 'cara' : 'sello'}.` };
+  const diceM = t.match(/\b(?:lanza|tira|lanzame|tirame)\s+(?:(un|dos|tres|cuatro|cinco|seis|\d)\s+)?dados?\b/);
+  if (diceM) {
+    const n = clamp(NUM[diceM[1]] || +diceM[1] || 1, 1, 6), r = Array.from({ length:n }, () => 1 + Math.floor(Math.random() * 6));
+    return { kind:'dice', mood:'happy', reply: n > 1 ? `Salieron ${r.join(', ')}. Suman ${r.reduce((a, b) => a + b)}.` : `Salió ${r[0]}.` };
+  }
+  const rndM = t.match(/\bnumero (?:al azar |aleatorio )?(?:del|entre(?: el)?)\s+(.+?)\s+(?:al|y(?: el)?)\s+(.+)$/);
+  if (rndM || /\bnumero (al azar|aleatorio)\b/.test(t)) {
+    let a = rndM ? firstNum(rndM[1]) ?? (/^un[oa]?$/.test(rndM[1]) ? 1 : null) : 1, b = rndM ? firstNum(rndM[2]) : 100;
+    if (a == null || b == null) { a = 1; b = 100; }
+    if (a > b) [a, b] = [b, a];
+    return { kind:'random', mood:'happy', reply:`El ${Math.round(a) + Math.floor(Math.random() * (Math.round(b) - Math.round(a) + 1))}.` };
+  }
+  const RPS = { piedra:'tijera', papel:'piedra', tijera:'papel' }; // what each one beats
+  const rpsMine = S.rps && t.match(/^(?:saco |yo saco |elijo )?(piedra|papel|tijeras?)$/);
+  if (rpsMine) {
+    const you = rpsMine[1].replace(/s$/, ''), me = pickOne(Object.keys(RPS));
+    return { kind:'rps', mood:'happy', act(){ S.rps = false; }, gesture: me === you ? 'dizzy' : RPS[me] === you ? 'laugh' : 'cry',
+             reply:`Yo saqué ${me}. ` + (me === you ? 'Empate.' : RPS[me] === you ? '¡Te gané!' : 'Ganaste tú. La próxima no te salvas.') };
+  }
+  if (/piedra,? papel (o|y) tijeras?/.test(t))
+    return { kind:'rps', mood:'happy', reply:'¡Va! Di: Jarvis, piedra. O papel. O tijera.', act(){ S.rps = true; } };
+  if (/\b(que puedes hacer|que sabes hacer|ayuda|ayudame|comandos)\b/.test(t))
+    return { kind:'help', mood:'happy', reply:'Puedo con tu reloj, el clima, rutas, música, volumen y brillo, cálculos, Wikipedia, recordar cosas y jugar. Te dejo ejemplos en pantalla.',
+             act(){ S.info = { title:'Lo que puedo hacer', sub:'Di «Jarvis» y luego…', text: HELP.map(([k, v]) => `${k}: ${v}`).join('\n') }; openHud('info'); } };
+
+  // ---- routines
+  if (/\b(buenos dias|buen dia)\b/.test(t))
+    return { kind:'morning', mood:'happy', async load(){
+      const d = new Date(), p = [`Buenos días. Son las ${hm(d)} del ${d.toLocaleDateString('es', { weekday:'long', day:'numeric', month:'long' })}.`];
+      const w = S.city && await getWeather().catch(() => null);
+      if (w) p.push(weatherReply(w, false));
+      const end = new Date(); end.setHours(23, 59, 59, 999);
+      const today = S.sched.filter(x => x.kind !== 'timer' && x.at <= end.getTime()), pend = S.tasks.filter(x => !x.done);
+      if (today.length) p.push(`Hoy tienes: ${today.slice(0, 3).map(x => `${x.label}, a las ${hm(new Date(x.at))}`).join('; ')}.`);
+      if (pend.length) p.push(`Pendientes: ${pend.slice(0, 3).map(x => x.text).join(', ')}.`);
+      if (!today.length && !pend.length) p.push('No tienes nada pendiente.');
+      return { reply: p.join(' '), act(){ if (S.presence === 'bed') applyZone('desk'); openHud(w ? 'weather' : 'calendar'); } };
+    } };
+
+  // ---- home + routes (Google Maps)
+  const homeM = t.match(/\b(?:mi casa (?:esta|queda) en|mi direccion es)\s+(.+)$/);
+  if (homeM) {
+    const q = low.substr(homeM.index + homeM[0].length - homeM[1].length).trim();
+    return { kind:'home', mood:'happy', async load(){
+      const p = await findPlace(q).catch(() => null);
+      if (!p) return { mood:'sarcastic', reply:`No encontré «${q}». Dime la calle y el distrito.` };
+      S.home = p; save('home'); setDeviceLocation();
+      return { reply:`Listo, guardé tu casa en ${p.name}. Ahora puedo decirte cuánto te demoras a cualquier lugar.` };
+    } };
+  }
+  const routeM = t.match(/\b(?:cuanto (?:me )?(?:demoro|tardo|tarda|demora|toma|hago)|como llego|ruta|llevame|navega)\b.*?\b(?:hasta|a|al|para|hacia)\s+(.+)$/);
+  if (routeM) {
+    // from home by default; "de X a Y" / "desde X hasta Y" / "... a Y desde X" picks another start
+    const clean = s => s.replace(/^(la|el)\s+/, '').trim();
+    const two = t.slice(routeM.index).match(/\b(?:desde|de)\s+(.+?)\s+(?:hasta|a|al|para|hacia)\s+(.+)$/);
+    let q = two ? two[2] : low.substr(routeM.index + routeM[0].length - routeM[1].length), fromQ = two && clean(two[1]);
+    const tail = !two && q.match(/^(.+?)\s+desde\s+(.+)$/);
+    if (tail) { q = tail[1]; fromQ = clean(fold(tail[2])); }
+    q = clean(q);
+    const isHome = s => /^(mi )?casa$|^aqui$|^aca$/.test(fold(s));
+    return { kind:'route', from: fromQ, to: q, mood:'happy', stayBack:true, async load(){
+      const place = s => isHome(s) ? Promise.resolve(S.home) : findPlace(s).catch(() => null);
+      const [from, to] = await Promise.all([fromQ ? place(fromQ) : S.home, place(q)]);
+      const miss = s => ({ mood:'sarcastic', reply: isHome(s) ? 'Primero dime dónde está tu casa.' : `No encontré «${s}» cerca de ti. Prueba con el distrito, por ejemplo: avenida Larco, Miraflores.` });
+      if (fromQ && !from) return miss(fromQ);
+      if (!to) return miss(q);
+      const act = () => openMaps(to, from);
+      const d = from && await drive(from, to).catch(() => null);
+      if (!d) return { act, reply:`Te abro la ruta a ${to.name} en Google Maps.` + (from ? '' : ' Si me dices dónde está tu casa, también te calculo el tiempo.') };
+      const km = d.km < 10 ? d.km.toFixed(1).replace('.', ',') : Math.round(d.km);
+      const start = from === S.home ? '' : `Desde ${from.name}, h`;
+      return { act, reply:`${start || 'H'}asta ${to.name} hay ${km} kilómetros: unos ${sayDur(d.min * 60)} sin tráfico. Te abro Google Maps para ver el tiempo con el tráfico de ahora.` };
+    } };
+  }
+
+  // ---- timers
+  const isTimer = /\b(temporizador|temporizadores|timer|cronometro|cuenta regresiva)\b/.test(t);
+  if (isTimer && cancel) { const n = S.sched.filter(x => x.kind === 'timer').length;
+    return { kind:'timer_cancel', mood:'happy', reply: n ? 'Cancelé el temporizador.' : 'No tienes temporizadores.', act(){ removeSched(x => x.kind === 'timer'); } }; }
+  if (isTimer || /cuanto (tiempo )?falta/.test(t)) {
+    const s = parseDuration(t);
+    if (s) return { kind:'timer', mood:'happy', reply:`Listo, ${sayDur(s)} desde ahora.`,
+                    act(){ addSched('timer', Date.now() + s * 1000, `Temporizador de ${sayDur(s)}`); openHud('clock'); } };
+    const tm = S.sched.find(x => x.kind === 'timer');
+    return { kind:'timer_query', mood:'happy', act(){ openHud('clock'); },
+             reply: tm ? `Faltan ${sayDur((tm.at - Date.now()) / 1000)}.` : 'No tienes temporizadores. Di, por ejemplo: pon un temporizador de diez minutos.' };
+  }
+
+  // ---- alarms
+  const isAlarm = /\b(alarma|alarmas|despiertame|despertador|levantame)\b/.test(t);
+  if (isAlarm && cancel) { const n = S.sched.filter(x => x.kind === 'alarm').length;
+    return { kind:'alarm_cancel', mood:'happy', reply: n ? 'Quité tus alarmas.' : 'No tienes alarmas.', act(){ removeSched(x => x.kind === 'alarm'); } }; }
+  if (isAlarm) {
+    const c = parseClock(t);
+    if (c) return { kind:'alarm', mood:'happy', reply:`Alarma lista para las ${whenText(c.at)}.`, act(){ addSched('alarm', c.at, 'Alarma'); openHud('clock'); } };
+    const al = S.sched.filter(x => x.kind === 'alarm');
+    return { kind:'alarm_query', mood:'happy', act(){ openHud('clock'); },
+             reply: al.length ? `Tienes ${al.length} alarma${al.length > 1 ? 's' : ''}: ${al.map(x => 'a las ' + whenText(x.at)).join(', ')}.` : 'No tienes alarmas. Di, por ejemplo: despiértame a las siete.' };
+  }
+
+  // ---- reminders
+  if (/\b(recuerdame|recordarme|avisame|recordatorio|recordatorios)\b/.test(t)) {
+    if (cancel) { const n = S.sched.filter(x => x.kind === 'reminder').length;
+      return { kind:'reminder_cancel', mood:'happy', reply: n ? 'Borré tus recordatorios.' : 'No tienes recordatorios.', act(){ removeSched(x => x.kind === 'reminder'); } }; }
+    const r = parseReminder(low, t);
+    if (r) return { kind:'reminder', mood:'happy', reply:`Te recordaré ${r.text} ${r.how}.`, act(){ addSched('reminder', r.at, r.text); openHud('clock'); } };
+    const rs = S.sched.filter(x => x.kind === 'reminder');
+    return { kind:'reminder_query', mood:'happy', act(){ openHud('clock'); },
+             reply: rs.length ? `Tienes ${rs.length} recordatorio${rs.length > 1 ? 's' : ''}. El próximo: ${rs[0].label}, a las ${whenText(rs[0].at)}.` : 'Dime qué y cuándo. Por ejemplo: recuérdame sacar la basura a las ocho.' };
+  }
+
+  // ---- tasks
+  const addM = t.match(/\b(?:agrega|agregar|anade|anadir|apunta|anota|pon|mete)\s+(.+?)\s+(?:a|en)\s+(?:mis\s+|la\s+|las\s+)?(?:tareas|lista|pendientes)\b/)
+            || t.match(/\b(?:anota|apunta)\s+(?:que\s+)?(.+)$/);
+  if (addM) {
+    const from = addM.index + addM[0].indexOf(addM[1]), text = low.substr(from, addM[1].length).trim();
+    return { kind:'task_add', mood:'happy', reply:`Anotado: ${text}.`, act(){ S.tasks.push({ text, done:false }); save('tasks'); openHud('calendar'); } };
+  }
+  const doneM = t.match(/\b(?:tacha|marca|completa|complete|termine|ya hice)\s+(?:la tarea\s+)?(.+?)(?:\s+como\s+(?:hecha|hecho|lista|listo|completada))?$/);
+  if (doneM) {
+    const task = S.tasks.find(x => !x.done && fold(x.text).includes(doneM[1])) || S.tasks.find(x => fold(x.text).includes(doneM[1]));
+    return { kind:'task_done', mood: task ? 'happy' : 'sarcastic', act(){ if (task) { task.done = true; save('tasks'); } openHud('calendar'); },
+             reply: task ? `Listo, taché «${task.text}».` : 'No encontré esa tarea.' };
+  }
+  if (cancel && /\btareas? (hechas|completadas|terminadas)\b/.test(t))
+    return { kind:'task_clear', mood:'happy', reply:'Borré las tareas hechas.', act(){ S.tasks = S.tasks.filter(x => !x.done); save('tasks'); openHud('calendar'); } };
+  if (/\b(que tareas|mis tareas|mis pendientes|que pendientes|lista de tareas)\b/.test(t)) {
+    const p = S.tasks.filter(x => !x.done);
+    return { kind:'task_list', mood:'happy', act(){ openHud('calendar'); },
+             reply: p.length ? `Tienes ${p.length} pendiente${p.length > 1 ? 's' : ''}: ${p.slice(0, 5).map(x => x.text).join(', ')}.` : 'No tienes tareas pendientes.' };
+  }
+  if (/que tengo|\bagenda\b|mi dia|calendar/.test(t)) {
+    const end = new Date(); end.setHours(23, 59, 59, 999);
+    const today = S.sched.filter(x => x.kind !== 'timer' && x.at <= end.getTime()), pend = S.tasks.filter(x => !x.done).length;
+    let reply = today.length ? `Hoy tienes ${today.length} ${today.length > 1 ? 'cosas programadas' : 'cosa programada'}. Lo próximo: ${today[0].label}, a las ${hm(new Date(today[0].at))}.` : 'No tienes nada programado para hoy.';
+    if (pend) reply += ` Y ${pend} tarea${pend > 1 ? 's' : ''} pendiente${pend > 1 ? 's' : ''}.`;
+    return { kind:'calendar', mood:'happy', reply, act(){ openHud('calendar'); } };
+  }
+
+  const room = /cama|cuarto|dormitorio/.test(t) ? 'bed' : 'desk';
+  const roomTxt = room === 'bed' ? 'de la cama' : 'del escritorio';
+  const isLight = /\b(luz|luces|lampara|foco)\b/.test(t);
+  if (isLight && !CONFIG.HA_URL)
+    return { kind:'light_none', mood:'sarcastic', reply:'Todavía no tienes un foco conectado. Cuando lo tengas, lo controlo desde aquí.', act(){ openHud('light', room); } };
+  if (isLight && /\b(apaga|apagar|desactiva)\b/.test(t))
+    return { kind:'light_off', mood:'happy', reply:`Listo, apagué la luz ${roomTxt}.`,
+             act(){ setLight(room, { on:false }); openHud('light', room); } };
+  if (isLight && /\b(enciende|prende|encender|prender|activa)\b/.test(t))
+    return { kind:'light_on', mood:'happy', reply:`Hecho, la luz ${roomTxt} está encendida.`,
+             act(){ setLight(room, { on:true, bri: Math.max(S.lights[room].bri, 40) }); openHud('light', room); } };
+  if (/concentracion|concentrar|enfoque|focus/.test(t))
+    return { kind:'focus', mood:'happy', reply:'Modo concentración: 25 minutos. Te aviso cuando termine.',
+             act: startFocus };
+  const ap = t.match(/\b(?:abre|abrir|abreme|abrime|lanza|inicia|ejecuta)\s+(.+)$/);
+  if (ap) {
+    const q = low.substr(ap.index + ap[0].length - ap[1].length).trim(), a = findApp(ap[1]);
+    return a ? { kind:'app', mood:'happy', stayBack:true, reply:`Abriendo ${a.label}.`, act(){ launchApp(a.pkg); } }
+             : { kind:'app', mood:'sarcastic', reply:`No tengo «${q}» instalada.` };
+  }
+  const wq = t.match(/^(?:quien (?:es|era|fue|son)|que (?:es|son|era|significa)|hablame (?:de|sobre)|busca en wikipedia)\s+(.+)$|^(?:quien (?:invento|descubrio|escribio|pinto|creo|fundo)\s+.+)$/);
+  if (wq) {
+    const q = wq[1] ? low.substr(t.indexOf(wq[1], wq.index), wq[1].length) : low; // "quién inventó el teléfono": search the whole question
+    return wikiRule(q.replace(/^(el|la|los|las|un|una|unos|unas)\s+/, ''));
+  }
+  if (/claude/.test(t))
+    return CONFIG.BRAIN_PROXY_URL
+      ? { kind:'claude', brain:'claude', mood:'happy', ask:true, reply:'Le pregunté a Claude. Te dejo el resumen en pantalla.', act(){ openHud('claude'); } }
+      : { kind:'claude', mood:'sarcastic', reply:'Todavía no estoy conectado a Claude. Si quieres, di: abre Claude, y uso la app.' };
+  if (/mensaje|bandeja|inbox/.test(t) && !CONFIG.SUPABASE_URL)
+    return { kind:'inbox', mood:'sarcastic', reply:'Tu teléfono todavía no está conectado a mi bandeja. Para WhatsApp, di: abre WhatsApp.' };
+  if (/mensaje|bandeja|inbox|telefono/.test(t)) {
+    const n = S.inbox.filter(m => !m.read).length;
+    return { kind:'inbox', mood: n ? 'alert' : 'happy', act(){ openHud('inbox'); },
+             reply: n ? `Tienes ${n} mensaje${n > 1 ? 's' : ''} sin leer.` : 'No tienes mensajes nuevos.' };
+  }
+  if (/buenas noches|a dormir|modo noche/.test(t)) {
+    const al = S.sched.filter(x => x.kind === 'alarm').sort((a, b) => a.at - b.at)[0];
+    return { kind:'night', mood:'sleepy', act(){ applyZone('bed'); setTimeout(() => S.presence === 'bed' && nap(true), 9000); },
+             reply:'Buenas noches.' + (al ? ` Tu alarma suena a las ${whenText(al.at)}.` : ' No tienes alarma puesta.') + ' Que descanses.' };
+  }
+  if (/\bhora\b/.test(t))
+    return { kind:'time', mood:'happy', reply:`Son las ${hm(new Date())}.` };
+  if (/\b(que dia es|que fecha es|a cuantos estamos|que dia estamos)\b/.test(t))
+    return { kind:'date', mood:'happy', reply:`Hoy es ${new Date().toLocaleDateString('es', { weekday:'long', day:'numeric', month:'long', year:'numeric' })}.` };
+  if (/chiste|broma/.test(t))
+    return { kind:'joke', mood:'sarcastic', reply: pickOne(JOKES) };
+  return { kind:'chat', mood:'sarcastic', ask:true,
+           reply:'Eso todavía no lo sé responder. Cuando me conectes a Claude, pregúntamelo otra vez.' };
+}
+
+async function runCommand(text, typed = true){
+  text = (text || '').trim(); if (!text) return;
+  const id = ++runId; stopSpeech(); wakeScreen();
+  setMood('listening');
+  if (typed) await typeUser(text); else { caption(text, 'you'); await wait(400); } // voice: transcript is already real
+  if (id !== runId) return;
+  setMood('thinking');
+  const r = interpret(text); caption('…', r.brain);
+  if (!S.visible && !r.stayBack) toFront(); // heard from inside another app: come back to show the answer
+  const [ai, extra] = await Promise.all([
+    r.ask ? brainAsk(text, r.brain).catch(() => null) : null,
+    r.load ? r.load().catch(e => ({ mood:'sarcastic', reply:'Algo falló: ' + e.message })) : null, // async lookups (weather, city)
+    wait(r.brain === 'claude' ? 1500 : 500) ]);
+  if (id !== runId) return;
+  if (extra) Object.assign(r, extra);
+  if (ai) { if (r.kind === 'claude') S.claudeAnswer = ai; else r.reply = ai; }
+  r.gesture = r.gesture || gestureFor(fold(text.toLowerCase()).replace(/[^a-z0-9 ]/g, ' ').trim(), r);
+  await respond(r, id);
+}
+
+async function respond(r, id){
+  if (r.gesture) gesture(r.gesture);
+  if (r.act) r.act();
+  await speak(r.reply, r.brain || 'jarvis'); if (id !== runId) return;
+  setMood(r.mood || 'happy'); await wait(1500); if (id !== runId) return;
+  setMood(baseMood()); hideCaptionLater(2000);
+}
+
+/* ======================= REAL VOICE (Jarvis app) =======================
+   The native app streams speech-to-text here: partial() while you talk, result() per sentence.
+   Say "Jarvis" alone (then the command), or "Jarvis, apaga la luz" in one breath. */
+const WAKE = { awake:false, timer:0 };
+// text after the wake word, '' if only the wake word, null if there is no wake word
+function wakeSplit(t){ const m = t.match(/\bjarvis\b(.*)$/); return m ? m[1].trim() : null; }
+function voiceWake(){
+  WAKE.awake = true; const id = ++runId; stopSpeech(); wakeScreen();
+  setMood('listening'); caption('Te escucho…', 'you');
+  clearTimeout(WAKE.timer);
+  WAKE.timer = setTimeout(() => { // nothing said after "Jarvis"
+    WAKE.awake = false; if (id === runId) { setMood(baseMood()); caption(null); }
+  }, 8000);
+}
+function ringVoice(t){ // while something is ringing, "para" works without saying "Jarvis"
+  if (!S.ringing) return false;
+  const f = fold(t);
+  if (!/\b(para|parar|detener|deten|detente|apaga|apagar|basta|silencio|callate|stop|pospon|posponer)\b/.test(f)) return false;
+  stopRing(/pospon/.test(f) ? 5 : 0);
+  return true;
+}
+const jarvisVoice = {
+  status(s){
+    console.log('voice:', s);
+    if (s === 'ready') toast('🎙️ Di <b>«Jarvis»</b> y luego lo que necesites');
+    else if (s.startsWith('error')) toast('Micrófono: ' + esc(s.slice(7)));
+  },
+  tts(ok){ if (!ok) console.warn('voice: no TTS engine, captions only'); },
+  visible(v){ S.visible = v; if (v) installedApps(true); }, // back in front: maybe apps were installed meanwhile
+  face(seen, x, y){ // front camera: x,y in -1..1 as you see the screen; the eyes look at you
+    const now = performance.now();
+    if (!seen) { S.faceAt = now; S.face = false; return; }
+    if (napping && S.presence !== 'bed') nap(false); // at night, lying in front of it doesn't turn the screen on
+    if (!S.face && now - (S.faceAt || -1e9) > 30000 && S.mood === 'idle') { // someone arrives: a happy hello
+      gesture(['joy', 'love', 'wink'][Math.floor(Math.random() * 3)]);
+    }
+    S.face = true; S.faceAt = now;
+    if (!['idle', 'happy', 'listening'].includes(S.mood)) return;
+    lookT = { x: clamp(x * 60, -60, 60), y: clamp(y * 34, -34, 34) };
+    followUntil = now + 1500; // pauses the random glances while you're there
+  },
+  partial(t){
+    if (ringVoice(t)) return;
+    const after = wakeSplit(t);
+    if (!WAKE.awake && after !== null) voiceWake();
+    if (WAKE.awake && (after ?? t)) caption(after ?? t, 'you');
+  },
+  result(t){
+    console.log('voice: heard', t);
+    if (ringVoice(t)) return;
+    const after = wakeSplit(t);
+    if (!WAKE.awake && after === null) return; // conversation not meant for Jarvis
+    const cmd = after ?? t;
+    if (!cmd) { if (!WAKE.awake) voiceWake(); return; } // just "Jarvis": wait for the command
+    WAKE.awake = false; clearTimeout(WAKE.timer);
+    runCommand(cmd, false);
+  },
+  started(){ console.log('voice: started'); if (nativeStarted) nativeStarted(); },
+  spoken(){ console.log('voice: spoken'); const d = nativeSpeakDone; nativeSpeakDone = null; if (d) d(); },
+};
+
+/* ======================= HOME ASSISTANT ======================= */
+async function haCall(domain, service, data){
+  if (!CONFIG.HA_URL) return; // no Home Assistant: local state only
+  const r = await fetch(`${CONFIG.HA_URL}/api/services/${domain}/${service}`, {
+    method:'POST', headers:{ Authorization:`Bearer ${CONFIG.HA_TOKEN}`, 'Content-Type':'application/json' }, body: JSON.stringify(data) });
+  if (!r.ok) throw new Error(`HA ${r.status}`);
+}
+// shortcut: one-way control only; the UI does not hear changes made from other apps. Add HA's WebSocket subscribe_events if you need that.
+async function pushLight(room){
+  const L = S.lights[room], entity_id = CONFIG.HA_ENTITIES[room];
+  if (!L.on) return haCall('light', 'turn_off', { entity_id });
+  const c = COLORS[L.color], data = { entity_id, brightness_pct: L.bri };
+  if (c.k) data.color_temp_kelvin = c.k; else data.rgb_color = c.rgb;
+  return haCall('light', 'turn_on', data);
+}
+function setLight(room, patch, push = true){
+  Object.assign(S.lights[room], patch);
+  if (S.hud === 'light') updateLightUI();
+  updateAmbient();
+  if (push) pushLight(room).catch(e => { console.warn(e); toast('No pude hablar con Home Assistant'); });
+}
+function updateAmbient(){
+  const d = S.lights.desk, b = S.lights.bed, g = [];
+  if (d.on) g.push(`radial-gradient(55% 75% at 85% -5%, rgba(${COLORS[d.color].rgb},${.08 + d.bri/100*.22}), transparent 70%)`);
+  if (b.on) g.push(`radial-gradient(60% 70% at 10% 110%, rgba(${COLORS[b.color].rgb},${.08 + b.bri/100*.22}), transparent 70%)`);
+  ambEl.style.background = g.join(',') || 'none';
+}
+
+/* ======================= SUPABASE INBOX ======================= */
+let lastInboxId = +store.get('jarvis.lastInbox') || 0;
+// shortcut: REST polling every few seconds instead of Supabase Realtime; switch to Realtime if the delay bothers you.
+async function pollSupabase(){
+  if (!CONFIG.SUPABASE_URL) return;
+  const first = !lastInboxId;
+  try {
+    const r = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/${CONFIG.SUPABASE_TABLE}?select=id,text&id=gt.${lastInboxId}&order=id.asc`,
+      { headers:{ apikey: CONFIG.SUPABASE_ANON_KEY, Authorization:`Bearer ${CONFIG.SUPABASE_ANON_KEY}` } });
+    if (!r.ok) return;
+    for (const row of await r.json()) {
+      lastInboxId = row.id;
+      if (!first) receivePhoneMessage(row.text); // first run: skip the backlog
+    }
+    store.set('jarvis.lastInbox', lastInboxId);
+  } catch (e) { console.warn('supabase', e); }
+}
+setInterval(pollSupabase, CONFIG.SUPABASE_POLL_MS);
+
+function receivePhoneMessage(text, from = 'Mi teléfono'){
+  S.inbox.unshift({ from, text, time:new Date(), read:false }); updateBadge();
+  toast(`📱 <b>${esc(from)}:</b> ${esc(text)}`);
+  const id = ++runId; stopSpeech(); wakeScreen();
+  setMood('alert'); openHud('inbox');
+  wait(900).then(() => id === runId && respond({ mood:'alert', reply:`Mensaje nuevo de tu teléfono: ${text}` }, id));
+}
+function updateBadge(){ $('#nav [data-hud=inbox]').classList.toggle('has', S.inbox.some(m => !m.read)); }
+
+/* ======================= BRAIN (proxy) ======================= */
+async function brainAsk(text, brain){
+  if (!CONFIG.BRAIN_PROXY_URL) return null; // null -> no brain connected
+  const r = await fetch(CONFIG.BRAIN_PROXY_URL, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ text, brain }) });
+  return r.ok ? (await r.json()).reply : null;
+}
+
+/* ======================= ANDROID APPS ======================= */
+function openIntent(uri){
+  if (window.JarvisHost) return JarvisHost.openIntent(uri);
+  if (!/Android/i.test(navigator.userAgent)) return toast('Solo funciona en el Echo');
+  const a = document.createElement('a'); a.href = uri; document.body.appendChild(a); a.click(); a.remove();
+}
+// Every launchable app on the Echo, from the Jarvis app: [{label, pkg, icon}]. On the PC preview: the APPS table.
+let phoneApps = null;
+function installedApps(refresh){
+  if (window.JarvisHost && JarvisHost.apps && (refresh || !phoneApps)) { try { phoneApps = JSON.parse(JarvisHost.apps()); } catch { phoneApps = null; } }
+  return phoneApps || Object.values(APPS).map(a => ({ label:a.name, pkg:a.pkg }));
+}
+// other names people use for an app; matching tries the spoken name first, then this
+const ALIAS = { calendario:'calendar', correo:'gmail', email:'gmail', musica:'spotify', mapas:'maps', waze:'maps', ajustes:'configuracion',
+                'youtube music':'yt music', tienda:'play store', 'google play':'play store', archivos:'files', camera:'camara' };
+function findApp(spoken){
+  const q = fold(spoken).replace(/^(la |el )?(app|aplicacion)( de)? /, '').replace(/^(el|la|los|las) /, '').trim();
+  if (!q) return null;
+  const pick = (list, q) => { const L = a => fold(a.label);
+    return list.find(a => L(a) === q) || list.find(a => L(a).startsWith(q)) || list.find(a => L(a).includes(q))
+        || list.find(a => L(a).length > 3 && q.includes(L(a))); };
+  const find = list => pick(list, q) || (ALIAS[q] ? pick(list, ALIAS[q]) : null);
+  return find(installedApps()) || (window.JarvisHost ? find(installedApps(true)) : null); // refresh once: maybe it was just installed
+}
+function launchApp(v){ // v: a key of APPS or a package name
+  const pkg = APPS[v] ? APPS[v].pkg : v, a = installedApps().find(x => x.pkg === pkg);
+  toast(`Abriendo <b>${esc(a ? a.label : APPS[v]?.name || v)}</b>…`);
+  if (window.JarvisHost && JarvisHost.launch) { if (!JarvisHost.launch(pkg)) toast('Esa app no está instalada'); }
+  else openIntent(`intent:#Intent;package=${pkg};end`);
+}
+
+/* ======================= ROUTES (Google Maps) ======================= */
+// Jarvis estimates the trip with free OpenStreetMap services (no traffic), then Google Maps shows the live route with traffic.
+// shortcut: public Photon/OSRM demo servers, fine for a few lookups a day; host your own if they rate-limit you.
+async function findPlace(q){
+  const o = S.home || S.city;
+  const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${o.lat}&lon=${o.lon}&limit=5`);
+  if (!r.ok) throw new Error('mapa ' + r.status);
+  const near = (await r.json()).features.map(f => ({ p:f.properties, lon:f.geometry.coordinates[0], lat:f.geometry.coordinates[1] }))
+    .filter(f => Math.hypot(f.lat - o.lat, f.lon - o.lon) < 1); // ~100 km around home: skips the same street name in other countries
+  const f = near[0]; if (!f) return null;
+  const name = [f.p.name || f.p.street, f.p.district || f.p.city].filter(Boolean).join(', ');
+  return { name: name || q, lat:f.lat, lon:f.lon };
+}
+async function drive(from, to){
+  const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${from.lon},${from.lat};${to.lon},${to.lat}?overview=false`);
+  const j = await r.json(); if (!j.routes?.length) return null;
+  return { km: j.routes[0].distance / 1000, min: Math.max(1, Math.round(j.routes[0].duration / 60)) };
+}
+const toFront = () => { if (!S.visible && window.JarvisHost && JarvisHost.toFront) JarvisHost.toFront(); };
+function openMaps(p, from){ // Google Maps app opens this link (web fallback without it); origin is explicit since the Echo has no GPS
+  const o = from || S.home || S.city, q = `www.google.com/maps/dir/?api=1&origin=${o.lat},${o.lon}&destination=${p.lat},${p.lon}&travelmode=driving`;
+  const maps = 'com.google.android.apps.maps'; // named, so Android doesn't ask "open with Maps or browser?"
+  openIntent(installedApps().some(a => a.pkg === maps) ? `intent://${q}#Intent;scheme=https;package=${maps};end` : `https://${q}`);
+}
+function setDeviceLocation(){ // no GPS in the Echo: tell Android where it is, so Maps & co. start from home
+  const p = S.home || S.city;
+  if (p && window.JarvisHost && JarvisHost.setLocation) JarvisHost.setLocation(p.lat, p.lon);
+}
+
+/* ======================= SYSTEM DOCK (swipe up from the bottom edge) ======================= */
+const DOCK = {
+  settings: () => openIntent('intent:#Intent;action=android.settings.SETTINGS;end'),
+  wifi:     () => openIntent('intent:#Intent;action=android.settings.WIFI_SETTINGS;end'),
+  apps:     () => { closeDock(); openHud('apps'); },
+  reload:   () => location.reload(),
+  exit:     () => openIntent('intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.HOME;component=com.android.launcher3/.uioverrides.QuickstepLauncher;end'),
+};
+let dockT;
+function openDock(){ stage.classList.add('dock-open'); clearTimeout(dockT); dockT = setTimeout(closeDock, 8000); }
+function closeDock(){ stage.classList.remove('dock-open'); }
+$('#dock').addEventListener('click', e => { const b = e.target.closest('[data-d]'); if (b) { closeDock(); DOCK[b.dataset.d](); } });
+let swipeY = null;
+stage.addEventListener('pointerdown', e => {
+  const r = stage.getBoundingClientRect(), y = (e.clientY - r.top) / r.height * 480;
+  swipeY = y > 400 ? y : null; // only gestures that start near the bottom edge
+});
+stage.addEventListener('pointermove', e => {
+  if (swipeY == null) return;
+  const r = stage.getBoundingClientRect(), y = (e.clientY - r.top) / r.height * 480;
+  if (swipeY - y > 40) { swipeY = null; openDock(); }
+});
+addEventListener('pointerup', () => { swipeY = null; });
+
+/* ======================= PRESENCE ======================= */
+// Manual modes for now (voice «buenas noches»). shortcut: the camera works, so presence could come from it later.
+function applyZone(z){
+  S.presence = z; renderZones();
+  stage.classList.toggle('night', z === 'bed');
+  dimEl.style.opacity = z === 'empty' ? .72 : 0;
+  if (z === 'empty') { setLight('desk', { on:false }); setLight('bed', { on:false }); closeHud(); }
+  if (z === 'desk')  { setLight('bed', { on:false }); setLight('desk', { on:true, bri:100, color:'cool' }); }
+  if (z === 'bed')   { setLight('desk', { on:false }); setLight('bed', { on:true, bri:25, color:'warm' }); }
+}
+function setPresence(z){
+  const id = ++runId; stopSpeech(); applyZone(z);
+  if (z === 'empty') { caption(null); setMood('sleepy'); return; }
+  if (z === 'desk') { setMood('alert');
+    wait(700).then(() => id === runId && respond({ mood:'happy', reply:'Te veo en el escritorio. Luz de trabajo y modo concentración activados.', act: startFocus }, id)); }
+  if (z === 'bed') respond({ mood:'sleepy', reply:'Modo noche. Dejé la luz de la cama cálida y baja. Que descanses.', act(){ openHud('light', 'bed'); } }, id);
+}
+let sleepT;
+function wakeScreen(){
+  if (napping) nap(false);
+  if (S.presence !== 'empty') return;
+  dimEl.style.opacity = 0; clearTimeout(sleepT);
+  sleepT = setTimeout(() => { if (S.presence === 'empty') { dimEl.style.opacity = .72; setMood('sleepy'); } }, 15000);
+}
+function renderZones(){
+  document.querySelectorAll('#zones button').forEach(b => b.classList.toggle('on', b.dataset.z === S.presence));
+}
+
+/* ======================= FOCUS ======================= */
+function startFocus(){
+  S.focus = { running:true, left:1500, total:1500 };
+  setLight('desk', { on:true, bri:100, color:'cool' });
+  openHud('focus');
+}
+function updateFocusUI(){
+  const f = S.focus, el = $('#ringFill'); if (!el) return;
+  el.setAttribute('stroke-dasharray', `${f.left/f.total*100} 100`);
+  $('#ringTxt').textContent = `${String(f.left/60|0).padStart(2, '0')}:${String(f.left%60).padStart(2, '0')}`;
+  $('#focusBtn').textContent = f.running ? 'Pausar' : 'Reanudar';
+}
+
+/* ======================= HUD ======================= */
+const head = (k, t) => `<div class="hud-h"><div><div class="hud-k">${k}</div><div class="hud-t">${t}</div></div><button class="x" data-a="close" aria-label="Cerrar">×</button></div>`;
+const RENDER = {
+  light: () => `${head('Luces · sin foco conectado', '<span id="lightName"></span>')}
+    <div class="light">
+      <div class="tile lamp-col">
+        <div class="seg"><button data-a="room" data-v="desk">Escritorio</button><button data-a="room" data-v="bed">Cama</button></div>
+        <svg class="lamp" viewBox="0 0 200 150">
+          <defs><radialGradient id="lg"><stop id="lampGlowStop" offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
+          <path d="M100 0L56 56M100 0L144 56" stroke="rgba(255,255,255,.35)" stroke-width="1"/>
+          <ellipse id="lampGlow" cx="100" cy="98" rx="98" ry="56" fill="url(#lg)"/>
+          <ellipse cx="100" cy="58" rx="62" ry="12" fill="#2a2c33"/>
+          <ellipse id="lampDisc" cx="100" cy="63" rx="62" ry="9"/>
+        </svg>
+        <div class="trow"><span id="lightState"></span><button class="toggle" data-a="toggle" aria-label="Encender o apagar"><span></span></button></div>
+      </div>
+      <div class="tile arc-col">
+        <svg id="arc" viewBox="0 0 240 160">
+          <defs><linearGradient id="ag" x1="0" x2="1"><stop offset="0" stop-color="#ffe2b0"/><stop offset="1" stop-color="#ff9a4d"/></linearGradient></defs>
+          <path d="M20 120A100 100 0 0 1 220 120" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="24" stroke-linecap="round"/>
+          <path id="arcFill" d="M20 120A100 100 0 0 1 220 120" pathLength="100" fill="none" stroke="url(#ag)" stroke-width="24" stroke-linecap="round"/>
+          <circle id="arcKnob" r="8" fill="#fff"/>
+          <circle cx="120" cy="120" r="34" fill="#fff"/>
+          <text id="briVal" x="120" y="127" text-anchor="middle" font-size="20" font-weight="600" fill="#111"></text>
+        </svg>
+        <div class="dots">${Object.entries(COLORS).map(([k, c]) => `<button data-a="color" data-v="${k}" style="background:rgb(${c.rgb})" aria-label="${c.label}"></button>`).join('')}</div>
+      </div>
+    </div>`,
+  calendar: () => {
+    const today = new Date().toLocaleDateString('es', { weekday:'long', day:'numeric', month:'long' });
+    const end = new Date(); end.setHours(23, 59, 59, 999);
+    const items = S.sched.filter(x => x.at <= end.getTime());
+    return `${head('Tu día', 'Agenda y tareas')}<div class="grid2">
+      <div class="tile scroll"><div class="tile-h">${today}</div>${items.length ? items.map(x =>
+        `<div class="ev"><b>${hm(new Date(x.at))}</b><i class="bar" style="background:${KIND[x.kind].c}"></i><div>${esc(x.label)}<small>${KIND[x.kind].name}</small></div></div>`).join('')
+        : '<p class="empty">Nada programado para hoy. Di «Jarvis, recuérdame…».</p>'}</div>
+      <div class="tile scroll"><div class="tile-h">Tareas</div>
+        <div class="row"><input class="inp" id="taskIn" placeholder="Nueva tarea…" enterkeyhint="done"><button class="btn-pill" style="margin:0" data-a="taskAdd" aria-label="Agregar tarea">+</button></div>
+        ${S.tasks.map((k, i) => `<div class="task-row"><button class="task ${k.done ? 'done' : ''}" data-a="task" data-v="${i}"><i class="chk"></i>${esc(k.text)}</button>
+          <button class="x sm" data-a="taskDel" data-v="${i}" aria-label="Borrar tarea">×</button></div>`).join('') || '<p class="empty">Sin tareas. Di «Jarvis, agrega comprar pan a mis tareas».</p>'}
+      </div></div>`;
+  },
+  clock: () => `${head('Reloj', 'Temporizadores y alarmas')}
+    <div class="row" style="margin-bottom:8px">${[1, 5, 10, 15, 30].map(m => `<button class="btn" data-a="quickTimer" data-v="${m}">⏱ ${m} min</button>`).join('')}</div>
+    <div class="scroll" style="flex:1" id="schedList">${schedRows()}</div>`,
+  ring: () => {
+    const x = S.ringing || { kind:'alarm', label:'' };
+    return `${head(KIND[x.kind].name, esc(x.label))}<div class="ring"><div class="ring-time">${hm(new Date())}</div>
+      <div class="row" style="justify-content:center"><button class="btn-pill big" data-a="ringStop">Detener</button>
+      ${x.kind !== 'timer' ? '<button class="btn-pill ghost big" data-a="ringSnooze">Posponer 5 min</button>' : ''}</div>
+      <p class="empty" style="padding:0">También puedes decir «para».</p></div>`;
+  },
+  weather: () => {
+    const w = S.weather;
+    if (!w) return `${head('Clima', 'Sin datos')}<p class="empty">Dime tu ciudad: «Jarvis, mi ciudad es…».</p>`;
+    const c = w.current, d = w.daily, [txt, ico] = wmo(c.weather_code), [, ico2] = wmo(d.weather_code[1]);
+    return `${head('Clima', esc(S.city.name + (S.city.country ? ', ' + S.city.country : '')))}<div class="wx">
+      <div class="tile wx-now"><div class="wx-ico">${ico}</div><div><div class="wx-t">${Math.round(c.temperature_2m)}°</div><div class="wx-d">${txt || '—'}</div>
+        <small>Sensación ${Math.round(c.apparent_temperature)}° · Humedad ${c.relative_humidity_2m}% · Viento ${Math.round(c.wind_speed_10m)} km/h</small></div></div>
+      <div class="tile"><div class="tile-h">Hoy</div><p>↑ ${Math.round(d.temperature_2m_max[0])}°  ↓ ${Math.round(d.temperature_2m_min[0])}°</p><p>💧 ${d.precipitation_probability_max[0] ?? 0}%</p></div>
+      <div class="tile"><div class="tile-h">Mañana</div><p>${ico2} ↑ ${Math.round(d.temperature_2m_max[1])}°  ↓ ${Math.round(d.temperature_2m_min[1])}°</p><p>💧 ${d.precipitation_probability_max[1] ?? 0}%</p></div></div>`;
+  },
+  inbox: () => `${head('Bandeja', 'Mensajes del teléfono')}<div class="scroll" style="flex:1">${S.inbox.length
+      ? S.inbox.map(m => `<div class="msg ${m.read ? '' : 'new'}"><small>${esc(m.from)} · ${hm(m.time)}</small>${esc(m.text)}</div>`).join('')
+      : '<p class="empty">Sin mensajes. Envía uno desde tu teléfono.</p>'}</div>${S.inbox.some(m => !m.read) ? '<button class="btn-pill" data-a="read">Marcar como leídos</button>' : ''}`,
+  apps: () => { const list = installedApps(true);
+    return `${head('Android', `${list.length} apps · di «Jarvis, abre…»`)}<div class="apps scroll">${list.map(a =>
+      `<button class="app" data-a="app" data-v="${esc(a.pkg)}">${a.icon ? `<img class="ico" src="data:image/png;base64,${a.icon}" alt="">`
+        : `<i class="ico" style="background:#3a3d46">${esc(a.label[0] || '?')}</i>`}<span>${esc(a.label)}</span></button>`).join('')}</div>`; },
+  focus: () => `${head('Modo concentración', 'Enfoque profundo')}<div class="focus">
+      <svg viewBox="0 0 200 200"><circle cx="100" cy="100" r="84" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="12"/>
+        <circle id="ringFill" cx="100" cy="100" r="84" pathLength="100" fill="none" style="stroke:var(--accent)" stroke-width="12" stroke-linecap="round" transform="rotate(-90 100 100)"/>
+        <text id="ringTxt" x="100" y="112" text-anchor="middle" font-size="34" font-weight="600" fill="#fff"></text></svg>
+      <div class="tile"><p>25 minutos de trabajo sin interrupciones</p><p>Te aviso cuando termine</p>
+        <div class="row"><button class="btn-pill" data-a="focusToggle" id="focusBtn"></button><button class="btn-pill ghost" data-a="focusStop">Terminar</button></div></div></div>`,
+  claude: () => `${head('✦ Claude · respuesta profunda', 'Sobre tu proyecto')}<div class="tile scroll answer">${
+      (S.claudeAnswer || 'Claude todavía no está conectado. Cuando agregues tu clave, aquí verás sus respuestas largas.').split(/\n\s*\n/).map(p => `<p>${esc(p)}</p>`).join('')}</div>
+      <button class="btn-pill" data-a="app" data-v="claude">Continuar en la app de Claude</button>`,
+  info: () => { const i = S.info || { title:'', text:'' };
+    return `${head(esc(i.sub || ''), esc(i.title))}<div class="tile scroll answer">${i.img
+      ? `<img src="${esc(i.img)}" alt="" style="float:right;max-width:34%;max-height:150px;border-radius:12px;margin:0 0 8px 12px">` : ''}${
+      i.text.split(/\n+/).map(p => `<p>${esc(p)}</p>`).join('')}</div>`; },
+};
+
+let hudTimer;
+function armHudTimer(){
+  clearTimeout(hudTimer);
+  hudTimer = setTimeout(() => { if (S.hud && S.hud !== 'focus' && S.hud !== 'ring' && document.activeElement.id !== 'taskIn') closeHud(); }, CONFIG.HUD_TIMEOUT_MS);
+}
+function openHud(type, room){
+  const was = !!S.hud;
+  if (room) S.room = room;
+  S.hud = type; hudEl.innerHTML = RENDER[type]();
+  stage.classList.add('hud-open'); setNav(type); armHudTimer();
+  if (type === 'light') updateLightUI();
+  if (type === 'focus') updateFocusUI();
+  if (was) hudEl.animate([{ opacity:.3, transform:'translateY(6px)' }, { opacity:1, transform:'none' }], { duration:280, easing:'ease-out' });
+}
+function closeHud(){ S.hud = null; stage.classList.remove('hud-open'); setNav('home'); }
+function setNav(type){ document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.hud === (type || 'home'))); }
+
+function updateLightUI(){
+  const L = S.lights[S.room], c = COLORS[L.color], p = L.bri, th = Math.PI * (1 - p/100);
+  hudEl.querySelectorAll('[data-a=room]').forEach(b => b.classList.toggle('on', b.dataset.v === S.room));
+  hudEl.querySelectorAll('[data-a=color]').forEach(b => b.classList.toggle('on', b.dataset.v === L.color));
+  hudEl.querySelector('.toggle').classList.toggle('on', L.on);
+  hudEl.querySelector('.light').classList.toggle('off', !L.on);
+  $('#lightName').textContent = L.name;
+  $('#lightState').textContent = L.on ? 'Encendida' : 'Apagada';
+  $('#arcFill').setAttribute('stroke-dasharray', `${p} 100`);
+  $('#arcKnob').setAttribute('cx', 120 + 100*Math.cos(th)); $('#arcKnob').setAttribute('cy', 120 - 100*Math.sin(th));
+  $('#briVal').textContent = p + '%';
+  $('#lampGlow').style.opacity = L.on ? .25 + p/100*.75 : 0;
+  $('#lampGlowStop').setAttribute('stop-color', `rgb(${c.rgb})`);
+  $('#lampDisc').setAttribute('fill', L.on ? `rgb(${c.rgb})` : '#5a5d66');
+}
+
+hudEl.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  armHudTimer();
+  const v = b.dataset.v;
+  switch (b.dataset.a) {
+    case 'close': if (S.hud === 'ring') stopRing(); else closeHud(); break;
+    case 'taskAdd': { const inp = $('#taskIn'), text = inp.value.trim(); if (text) { S.tasks.push({ text, done:false }); save('tasks'); openHud('calendar'); } break; }
+    case 'taskDel': S.tasks.splice(+v, 1); save('tasks'); openHud('calendar'); break;
+    case 'quickTimer': addSched('timer', Date.now() + v * 60000, `Temporizador de ${sayDur(v * 60)}`); break;
+    case 'schedDel': removeSched(x => String(x.id) === v); break;
+    case 'ringStop': stopRing(); break;
+    case 'ringSnooze': stopRing(5); break;
+    case 'room': S.room = v; updateLightUI(); break;
+    case 'toggle': setLight(S.room, { on: !S.lights[S.room].on }); break;
+    case 'color': setLight(S.room, { color:v, on:true }); break;
+    case 'task': S.tasks[v].done = !S.tasks[v].done; save('tasks'); b.classList.toggle('done'); break;
+    case 'app': launchApp(v); break;
+    case 'read': S.inbox.forEach(m => m.read = true); updateBadge(); openHud('inbox'); break;
+    case 'focusToggle': S.focus.running = !S.focus.running; updateFocusUI(); break;
+    case 'focusStop': S.focus.running = false; closeHud(); break;
+  }
+});
+hudEl.addEventListener('pointerdown', e => { // brightness arc drag
+  const arc = e.target.closest('#arc'); if (!arc) return;
+  e.preventDefault();
+  const move = ev => {
+    const r = arc.getBoundingClientRect();
+    const x = (ev.clientX - r.left) / r.width * 240, y = (ev.clientY - r.top) / r.height * 160;
+    const a = Math.atan2(120 - y, x - 120), ang = a < -Math.PI/2 ? Math.PI : Math.max(0, a);
+    setLight(S.room, { bri: Math.max(1, Math.round((1 - ang/Math.PI) * 100)), on:true }, false);
+    armHudTimer();
+  };
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); pushLight(S.room).catch(console.warn); };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); move(e);
+});
+
+/* ======================= TOAST / CLOCK / TIMERS ======================= */
+let toastT;
+function toast(html){ toastEl.innerHTML = html; toastEl.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => toastEl.classList.remove('show'), 3500); }
+function tick(){
+  const d = new Date();
+  $('#clock').innerHTML = `<b>${hm(d)}</b><span style="color:var(--muted)">${d.toLocaleDateString('es', { weekday:'short', day:'numeric', month:'short' })}</span>`;
+  const f = S.focus;
+  if (f.running && --f.left <= 0) { f.running = false; f.left = 0; respond({ mood:'happy', reply:'Terminó tu sesión de concentración. Tómate un descanso.' }, ++runId); }
+  if (S.hud === 'focus') updateFocusUI();
+  tickSched();
+}
+setInterval(tick, 1000);
+hudEl.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'taskIn') hudEl.querySelector('[data-a=taskAdd]').click(); });
+
+/* ======================= INPUT ======================= */
+$('#nav').addEventListener('click', e => {
+  const b = e.target.closest('[data-hud]'); if (!b) return;
+  b.dataset.hud === 'home' ? closeHud() : openHud(b.dataset.hud);
+});
+stage.addEventListener('pointermove', e => { // eyes follow your finger / mouse
+  if (!['idle', 'happy', 'listening'].includes(S.mood)) return;
+  const r = stage.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * 960, y = (e.clientY - r.top) / r.height * 480;
+  lookT = { x: clamp((x - P.cx) / 5, -48, 48), y: clamp((y - P.cy) / 5, -30, 30) };
+  followUntil = performance.now() + 1200;
+});
+cv.addEventListener('pointerdown', e => {
+  const r = stage.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * 960, y = (e.clientY - r.top) / r.height * 480;
+  if (y > 400) return; // bottom edge belongs to the swipe-up dock
+  if (stage.classList.contains('dock-open')) { closeDock(); return; }
+  if (napping) { nap(false); return; }
+  if (S.presence === 'empty') { wakeScreen(); setMood('idle'); return; }
+  if (S.hud) { closeHud(); return; } // tap outside the HUD returns the eyes to center
+  if (Math.hypot(x - P.cx, y - P.cy) < 170 && S.mood === 'idle') { // poke the face
+    gesture(POKE[pokeN++ % POKE.length]); // each poke, a different face
+  }
+});
+
+// dev drawer
+const drawer = $('#drawer');
+const toggleDrawer = () => drawer.classList.toggle('open');
+$('#devBtn').onclick = toggleDrawer; $('#drClose').onclick = toggleDrawer;
+addEventListener('keydown', e => { if (e.key.toLowerCase() === 'd' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) toggleDrawer(); });
+
+$('#moods').innerHTML = Object.keys(MOODS).map(m => `<button class="btn" data-m="${m}">${m}</button>`).join('');
+$('#moods').onclick = e => { const m = e.target.dataset.m; if (!m) return; runId++; stopSpeech(); caption(null); setMood(m); };
+$('#ttsBtn').onclick = () => { const t = $('#ttsIn').value.trim(); if (!t) return; const id = ++runId; stopSpeech(); respond({ mood:'happy', reply:t }, id); };
+
+const PRESETS = ['Pon un temporizador de diez segundos', 'Despiértame a las siete y media', 'Recuérdame en un minuto tomar agua',
+                 'Agrega comprar leche a mis tareas', '¿Qué tengo hoy?', 'Mi ciudad es Bogotá', '¿Qué clima hace?',
+                 'Abre WhatsApp', 'Apaga la luz del escritorio', 'Modo concentración', 'Cuéntame un chiste', 'Buenas noches',
+                 'Buenos días', 'Qué puedes hacer', 'Sube el volumen', 'Baja el brillo', 'Pon música de Soda Stereo', 'Cuánto es 25 por 4',
+                 'Recuerda que mis llaves están en el cajón', 'Dónde están mis llaves', 'Quién fue Mozart', 'Tira dos dados', 'Piedra papel o tijera'];
+$('#chips').innerHTML = PRESETS.map(p => `<button class="btn" data-c="${esc(p)}">${esc(p)}</button>`).join('');
+$('#chips').onclick = e => { const c = e.target.dataset.c; if (c) runCommand(c); };
+$('#cmdBtn').onclick = () => { runCommand($('#cmdIn').value); $('#cmdIn').value = ''; };
+$('#cmdIn').onkeydown = e => { if (e.key === 'Enter') $('#cmdBtn').click(); };
+$('#zones').onclick = e => { const z = e.target.dataset.z; if (z) setPresence(z); };
+$('#phoneBtn').onclick = () => { const t = $('#phoneIn').value.trim(); if (t) { receivePhoneMessage(t); $('#phoneIn').value = ''; } };
+
+$('#conn').innerHTML = [
+  ['Home Assistant', CONFIG.HA_URL || '— sin configurar'],
+  ['Supabase', CONFIG.SUPABASE_URL ? 'polling ' + CONFIG.SUPABASE_POLL_MS/1000 + ' s' : '— sin configurar'],
+  ['Cerebro', CONFIG.BRAIN_PROXY_URL || '— respuestas locales'],
+].map(([k, v]) => `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>`).join('');
+
+/* ======================= BOOT ======================= */
+(function selfTest(){ // intent parser sanity check; shows in the console only if something breaks
+  [['Apaga la luz del escritorio', CONFIG.HA_URL ? 'light_off' : 'light_none'], ['¿Qué tengo hoy en Google Calendar?', 'calendar'],
+   ['Pregúntale a Claude sobre mi proyecto', 'claude'], ['Abre la app de Gemini', 'app'], ['Modo concentración', 'focus'],
+   ['Prende la luz de la cama', CONFIG.HA_URL ? 'light_on' : 'light_none'], ['Buenas noches', 'night'], ['qué es un agujero negro', 'wiki'], ['quién fue Mozart', 'wiki'], ['quién inventó el teléfono', 'wiki'],
+   ['sube el volumen', 'volume'], ['volumen al cincuenta', 'volume'], ['más bajo', 'volume'], ['baja el brillo', 'brightness'], ['brillo al máximo', 'brightness'],
+   ['pausa la música', 'media'], ['pausa', 'media'], ['siguiente canción', 'media'], ['canción anterior', 'media'], ['reanuda la música', 'media'],
+   ['cuánto es veinticinco por cuatro', 'math'], ['el quince por ciento de doscientos', 'math'],
+   ['recuerda que mis llaves están en el cajón', 'remember'], ['dónde están mis llaves', 'recall'], ['olvida todo', 'forget'], ['qué recuerdas', 'recall'],
+   ['lanza una moneda', 'coin'], ['tira dos dados', 'dice'], ['dime un número del uno al cien', 'random'], ['piedra papel o tijera', 'rps'],
+   ['qué puedes hacer', 'help'], ['buenos días', 'morning'], ['qué día es hoy', 'date'],
+   ['pon un temporizador de diez minutos', 'timer'], ['despiértame a las siete y media', 'alarm'], ['qué clima hace', 'weather'],
+   ['recuérdame sacar la basura a las ocho de la noche', 'reminder'], ['agrega comprar leche a mis tareas', 'task_add'],
+   ['mi ciudad es Lima', 'city'], ['qué hora es', 'time'], ['abre whatsapp', 'app'],
+   ['cuánto me demoro hasta la avenida Larco', 'route'], ['cómo llego al Jockey Plaza', 'route'], ['ruta a Miraflores', 'route'],
+   ['mi casa está en avenida Arequipa 1200, Lince', 'home'], ['cuánto falta', 'timer_query']]
+  .forEach(([s, k]) => console.assert(interpret(s).kind === k, 'interpret', s, '->', interpret(s).kind));
+  [['cuánto me demoro hasta la plaza de armas', null, 'plaza de armas'], ['cuánto me demoro de Miraflores a San Isidro', 'miraflores', 'san isidro'],
+   ['cómo llego desde mi casa hasta el Jockey Plaza', 'mi casa', 'jockey plaza'], ['cuánto me demoro al estadio nacional desde Lince', 'lince', 'estadio nacional'],
+   ['cuánto me demoro de San Juan de Lurigancho a Miraflores', 'san juan de lurigancho', 'miraflores']]
+  .forEach(([s, f, to]) => { const r = interpret(s); console.assert(r.from == f && fold(r.to) === to, 'route', s, '->', r.from, r.to); });
+  [['pon cara de enojado', 'angry'], ['hazme una cara triste', 'cry'], ['pon cara de sorpresa', 'amazed']]
+  .forEach(([s, g]) => console.assert(interpret(s).gesture === g, 'face', s, '->', interpret(s).gesture));
+  [['gracias jarvis', {}, 'love'], ['jajaja', {}, 'laugh'], ['hola', {}, 'wink'], ['que hora es', { kind:'time' }, null],
+   ['pon un temporizador', { kind:'timer' }, 'determined'], ['x', { reply:'No pude consultar el clima.' }, 'dead']]
+  .forEach(([s, r, g]) => console.assert(gestureFor(s, r) === g, 'gestureFor', s, '->', gestureFor(s, r)));
+  console.assert(interpret('muéstrame tus caras').kind === 'faces', 'faces');
+  [['cuanto es veinticinco por cuatro', 100], ['cuanto es dos mil trescientos mas cien', 2400], ['raiz cuadrada de ochenta y uno', 9],
+   ['el quince por ciento de doscientos', 30], ['cuanto es diez entre cuatro', 2.5], ['cuanto es tres al cuadrado', 9], ['cuanto es 7 x 8', 56],
+   ['cuanto es tres coma cinco por dos', 7], ['cuanto es ciento veinte menos veinte', 100], ['cuanto es mil quinientos dividido entre tres', 500],
+   ['cuanto es hola', null], ['cuanto es diez entre cero', null]]
+  .forEach(([s, k]) => console.assert(calc(s) === k, 'calc', s, '->', calc(s)));
+  [['pon musica de soda stereo', 'soda stereo'], ['pon música', ''], ['reproduce despacito', 'despacito'], ['pon la canción bohemian rhapsody en spotify', 'bohemian rhapsody']]
+  .forEach(([s, k]) => { const r = interpret(s); console.assert(r.kind === 'music' ? r.reply.includes(k || 'Pongo tu música') : r.reply === 'No tengo Spotify instalado.', 'music', s, '->', r.reply); });
+  console.assert(toYou('mis llaves están en el cajón') === 'tus llaves están en el cajón', 'toYou');
+  const keep = S.facts; S.facts = [{ text:'las llaves del carro están en el cajón' }, { text:'mi wifi es casa123' }];
+  console.assert(recall('mis llaves')[0] === S.facts[0] && recall('el wifi').length === 1 && !recall('mis zapatos').length, 'recall');
+  S.facts = keep;
+  [['pon un temporizador de diez minutos', 600], ['una hora y media', 5400], ['un minuto y medio', 90],
+   ['veinticinco segundos', 25], ['un cuarto de hora', 900], ['treinta y cinco minutos', 2100], ['hola', null]]
+  .forEach(([s, k]) => console.assert(parseDuration(s) === k, 'parseDuration', s, '->', parseDuration(s)));
+  const at = (s, h, m) => { const r = parseClock(s, new Date(2026, 0, 1, h, m)); return r && new Date(r.at).toString().slice(4, 21); };
+  [['despiertame a las siete', 21, 0, 'Jan 02 2026 07:00'], ['a las tres de la tarde', 10, 0, 'Jan 01 2026 15:00'],
+   ['a las siete y media', 6, 0, 'Jan 01 2026 07:30'], ['a las ocho menos cuarto', 6, 0, 'Jan 01 2026 07:45'],
+   ['a las siete', 10, 0, 'Jan 01 2026 19:00'], ['manana a las nueve', 8, 0, 'Jan 02 2026 09:00'], ['a las 7:30', 6, 0, 'Jan 01 2026 07:30']]
+  .forEach(([s, h, m, k]) => console.assert(at(s, h, m) === k, 'parseClock', s, '->', at(s, h, m)));
+  const rem = s => { const low = s; return parseReminder(low, fold(low))?.text; };
+  [['recuerdame sacar la basura a las ocho de la noche', 'sacar la basura'], ['recuérdame en veinte minutos llamar a mamá', 'llamar a mamá'],
+   ['recuerdame ir a la tienda en una hora', 'ir a la tienda']]
+  .forEach(([s, k]) => console.assert(rem(s) === k, 'parseReminder', s, '->', rem(s)));
+  [['jarvis apaga la luz', 'apaga la luz'], ['oye jarvis', ''], ['hola que tal', null], ['jarvis', '']]
+  .forEach(([s, k]) => console.assert(wakeSplit(s) === k, 'wakeSplit', s, '->', wakeSplit(s)));
+})();
+$('#wxPill').onclick = () => openHud('weather');
+$('#timerPill').onclick = () => openHud('clock');
+if (S.city) getWeather().catch(() => {});
+setDeviceLocation();
+if (S.bright >= 0) host('brightness', S.bright);
+$('#devBtn').hidden = !!window.JarvisHost; // dev tools stay on the PC preview (key D still works with a keyboard)
+$('#nav [data-hud=inbox]').hidden = !CONFIG.SUPABASE_URL;
+renderZones(); updateAmbient(); tick(); setMood('idle');
+setTimeout(() => { caption('Hola, soy Jarvis.', 'jarvis'); setMood('happy');
+  setTimeout(() => { if (S.mood === 'happy') setMood('idle'); hideCaptionLater(1200); }, 1600); }, 700);
+</script>
+</body>
+</html>

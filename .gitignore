@@ -1,0 +1,15 @@
+# Only the Jarvis sources, docs and tools go to GitHub. Everything else here
+# (stock backup, LineageOS/GApps zips, exploit files, SDK toolchain, adb) stays local.
+/*
+!/.gitignore
+!/README.md
+!/jarvis-os/
+!/jarvis-app/
+!/tools/
+
+# build output and the signing key (build.ps1 makes a new key if it's missing)
+/jarvis-app/build/
+/jarvis-app/*.apk
+/jarvis-app/*.idsig
+/jarvis-app/*.keystore
+secrets/
