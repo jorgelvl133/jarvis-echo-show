@@ -1265,7 +1265,7 @@ function interpret(raw){
   const wq = t.match(/^(?:quien (?:es|era|fue|son)|que (?:es|son|era|significa)|hablame (?:de|sobre)|busca en wikipedia)\s+(.+)$|^(?:quien (?:invento|descubrio|escribio|pinto|creo|fundo)\s+.+)$/);
   if (wq) {
     const q = wq[1] ? low.substr(t.indexOf(wq[1], wq.index), wq[1].length) : low; // "quién inventó el teléfono": search the whole question
-    return wikiRule(q.replace(/^(el|la|los|las|un|una|unos|unas)\s+/, ''));
+    return askRule(low, 'wiki', q.replace(/^(el|la|los|las|un|una|unos|unas)\s+/, '')); // Gemini first, Wikipedia if offline
   }
   if (/claude/.test(t))
     return CONFIG.BRAIN_PROXY_URL
@@ -1289,8 +1289,7 @@ function interpret(raw){
     return { kind:'date', mood:'happy', reply:`Hoy es ${new Date().toLocaleDateString('es', { weekday:'long', day:'numeric', month:'long', year:'numeric' })}.` };
   if (/chiste|broma/.test(t))
     return { kind:'joke', mood:'sarcastic', reply: pickOne(JOKES) };
-  return { kind:'chat', mood:'sarcastic', ask:true,
-           reply:'Eso todavía no lo sé responder. Cuando me conectes a Claude, pregúntamelo otra vez.' };
+  return askRule(low); // anything else: Gemini answers (follow-up questions keep the context)
 }
 
 async function runCommand(text, typed = true){
@@ -1443,6 +1442,46 @@ async function brainAsk(text, brain){
   if (!CONFIG.BRAIN_PROXY_URL) return null; // null -> no brain connected
   const r = await fetch(CONFIG.BRAIN_PROXY_URL, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ text, brain }) });
   return r.ok ? (await r.json()).reply : null;
+}
+
+/* ======================= GEMINI (Google's AI) ======================= */
+// The key lives on the Echo in Android/data/com.jarvis.os/files/gemini.txt (never in this page or the repo).
+// Google Search grounding needs billing on the key: Jarvis tries it, and on "no quota" asks without search for a day.
+const GEMINI = { models: ['gemini-flash-lite-latest', 'gemini-3.1-flash-lite'], key: null, talk: [], talkAt: 0 };
+function geminiKey(){ if (GEMINI.key == null) GEMINI.key = (host('secret', 'gemini') || '').trim(); return GEMINI.key; }
+async function gemini(question){
+  const key = geminiKey(); if (!key) return null;
+  if (Date.now() - GEMINI.talkAt > 5 * 60000) GEMINI.talk = []; // a new conversation after 5 quiet minutes
+  const d = new Date(), where = S.city ? `${S.city.name}${S.city.country ? ', ' + S.city.country : ''}` : 'Perú';
+  const sys = `Eres Jarvis, un asistente de voz con algo de humor, en un Echo Show en ${where}. Hoy es ${d.toLocaleDateString('es', { weekday:'long', day:'numeric', month:'long', year:'numeric' })}, son las ${hm(d)}. ` +
+    'Responde en español, en 1 a 3 frases cortas y claras para leer en voz alta. Sin markdown, sin listas, sin enlaces, sin emojis. Si no sabes algo actual, dilo.';
+  const contents = [...GEMINI.talk, { role:'user', parts:[{ text: question }] }];
+  const search = !(store.get('jarvis.noSearchUntil') > Date.now());
+  for (const model of GEMINI.models) for (const useSearch of search ? [true, false] : [false]) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 9000);
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method:'POST', signal: ctl.signal, headers:{ 'x-goog-api-key': key, 'Content-Type':'application/json' },
+        body: JSON.stringify({ systemInstruction:{ parts:[{ text: sys }] }, contents, ...(useSearch ? { tools:[{ google_search:{} }] } : {}) }) });
+      if (r.status === 429 && useSearch) { store.set('jarvis.noSearchUntil', Date.now() + 24 * 3600e3); continue; } // no search quota: ask without
+      if (!r.ok) break; // overloaded or down: next model
+      const j = await r.json(), c = j.candidates?.[0];
+      const text = (c?.content?.parts || []).map(p => p.text || '').join('').replace(/[*#_`]/g, '').replace(/\s+/g, ' ').trim();
+      if (!text) break;
+      GEMINI.talk = [...contents, { role:'model', parts:[{ text }] }].slice(-6); GEMINI.talkAt = Date.now();
+      const g = c.groundingMetadata;
+      return { text, web: !!g?.groundingChunks?.length, chips: g?.searchEntryPoint?.renderedContent || '' };
+    } catch { break; } finally { clearTimeout(timer); }
+  }
+  return null;
+}
+function askRule(question, kind = 'chat', wikiQ = null){
+  return { kind, mood:'happy', async load(){
+    const a = await gemini(question).catch(() => null);
+    if (a) return { reply: a.text, act(){ S.info = { title: question.replace(/^./, c => c.toUpperCase()), sub: a.web ? 'Google + Gemini' : 'Gemini', text: a.text, chips: a.chips }; openHud('info'); } };
+    if (wikiQ) return wikiRule(wikiQ).load(); // no internet / no key: Wikipedia
+    return { mood:'sarcastic', reply:'No pude conectarme a mi cerebro en internet. Revisa el wifi y pregúntame otra vez.' };
+  } };
 }
 
 /* ======================= ANDROID APPS ======================= */
@@ -1651,7 +1690,8 @@ const RENDER = {
   info: () => { const i = S.info || { title:'', text:'' };
     return `${head(esc(i.sub || ''), esc(i.title))}<div class="tile scroll answer">${i.img
       ? `<img src="${esc(i.img)}" alt="" style="float:right;max-width:34%;max-height:150px;border-radius:12px;margin:0 0 8px 12px">` : ''}${
-      i.text.split(/\n+/).map(p => `<p>${esc(p)}</p>`).join('')}</div>`; },
+      i.text.split(/\n+/).map(p => `<p>${esc(p)}</p>`).join('')}</div>${i.chips // Google asks to show its search suggestions next to grounded answers
+      ? `<iframe sandbox srcdoc="${esc(i.chips)}" style="border:0;width:100%;height:56px;margin-top:8px;color-scheme:dark"></iframe>` : ''}`; },
 };
 
 let hudTimer;

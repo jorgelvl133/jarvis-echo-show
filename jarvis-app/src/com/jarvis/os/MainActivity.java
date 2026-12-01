@@ -314,6 +314,16 @@ public class MainActivity extends Activity {
             am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, k));
         }
 
+        /** A key kept on the Echo, not in the app or the repo: Android/data/com.jarvis.os/files/<name>.txt ("" if missing). */
+        @JavascriptInterface
+        public String secret(String name) {
+            if (!name.matches("[a-z]+")) return "";
+            try {
+                byte[] b = java.nio.file.Files.readAllBytes(new File(getExternalFilesDir(null), name + ".txt").toPath());
+                return new String(b, "UTF-8").trim();
+            } catch (Exception e) { return ""; }
+        }
+
         @JavascriptInterface
         public boolean musicActive() { return getSystemService(AudioManager.class).isMusicActive(); }
 
