@@ -284,6 +284,10 @@ const CONFIG = {
   // POST {text, brain:'gemini'|'claude'} and answers {reply}. Claude model: 'claude-opus-5-5'.
   BRAIN_PROXY_URL: '',   // e.g. 'http://192.168.18.10:8787/ask'
 
+  // The cloud brain (Cloudflare, folder brain/): shared memory, tasks, agenda and conversation with the PC and
+  // phone. Its key is NOT here: it lives on the Echo in Android/data/com.jarvis.os/files/brain.txt.
+  BRAIN_URL: 'https://jarvis-brain.jorgelvl133.workers.dev',
+
   HUD_TIMEOUT_MS: 25000,
 };
 
@@ -328,7 +332,7 @@ const S = {
   info: null,                      // the card Wikipedia / help shows
   rps: false,                      // waiting for your rock-paper-scissors pick
 };
-function save(k){ store.set('jarvis.' + k, JSON.stringify(S[k])); }
+function save(k){ store.set('jarvis.' + k, JSON.stringify(S[k])); cloudSave(k); } // cloudSave: shares the change with the brain
 
 /* ============================ DOM ============================ */
 const $ = s => document.querySelector(s);
@@ -950,7 +954,8 @@ const HELP = [['⏱ Reloj', 'pon un temporizador de diez minutos · despiértame
   ['📚 Saber', 'quién fue Mozart · qué es un agujero negro · cuánto es 25 por 4 · el 15 por ciento de 200 · qué día es hoy'],
   ['🎲 Juegos', 'lanza una moneda · tira dos dados · número del 1 al 100 · piedra papel o tijera · cuéntame un chiste'],
   ['📋 Tareas', 'agrega comprar pan a mis tareas · qué tengo hoy · modo concentración · abre WhatsApp'],
-  ['😀 Caras', 'pon cara de enojado · muéstrame tus caras']];
+  ['😀 Caras', 'pon cara de enojado · muéstrame tus caras'],
+  ['☁️ Cerebro', 'vincula mi celular · lo que anotes en el celular o la PC aparece aquí al instante']];
 
 // Screen naps after 5 minutes with nobody in front of the camera; a face, your voice or a touch wakes it
 let napping = false;
@@ -1131,6 +1136,18 @@ function interpret(raw){
     return g ? { kind:'face', gesture:g, mood:'idle', reply:'¿Así?' }
              : { kind:'face', gesture:'confused', mood:'idle', reply:`No sé poner cara de ${faceM[1]}. Prueba: feliz, curioso, coqueto, asustado, aburrido, pícaro o enojado.` };
   }
+
+  // ---- link a phone / PC to the cloud brain: a 6-digit code on screen, typed once in the web app
+  if (/\b(vincula|vincular|conecta|conectar|enlaza|enlazar|empareja|emparejar)\b.*\b(celular|telefono|movil|computadora|pc|laptop|dispositivo|tablet)\b/.test(t))
+    return { kind:'pair', mood:'happy', async load(){
+      if (!cloudOn()) return { mood:'sarcastic', reply:'Todavía no tengo configurado el cerebro en la nube.' };
+      try {
+        const { code } = await cloudApi('/api/pair/new', {}), site = CONFIG.BRAIN_URL.replace(/^https?:\/\//, '');
+        return { reply:`Tu código es ${code.split('').join(' ')}. Abre la dirección que te muestro en pantalla y escríbelo. Vale cinco minutos.`,
+                 act(){ S.info = { title:`Código: ${code.slice(0, 3)} ${code.slice(3)}`, sub:'Vincular celular o PC · vale 5 minutos',
+                                   text:`1. En tu celular o PC abre: ${site}\n2. Escribe el código ${code}.\n3. Listo: el mismo Jarvis, con la misma memoria, en ese equipo.` }; openHud('info'); } };
+      } catch { return { mood:'sarcastic', reply:'No pude hablar con el cerebro. Revisa el internet.' }; }
+    } };
 
   // ---- volume / brightness (stayBack: said from inside Spotify, Jarvis doesn't jump in front)
   const down = /\b(baja|bajale|menos|bajo|disminuye|reduce|oscura)\b/.test(t);
@@ -1409,6 +1426,7 @@ async function runCommand(text, typed = true){
   if (extra) Object.assign(r, extra);
   if (ai) { if (r.kind === 'claude') S.claudeAnswer = ai; else r.reply = ai; }
   r.gesture = r.gesture || gestureFor(fold(text.toLowerCase()).replace(/[^a-z0-9 ]/g, ' ').trim(), r);
+  if (!r.cloud) cloudLog(text, r.reply); // answered here (timer, weather...): the brain keeps the whole conversation
   await respond(r, id);
 }
 
@@ -1622,11 +1640,174 @@ async function gemini(question){
 }
 function askRule(question, kind = 'chat', wikiQ = null){
   return { kind, mood:'happy', async load(){
-    const a = await gemini(question).catch(() => null);
-    if (a) return { reply: a.text, act(){ S.info = { title: question.replace(/^./, c => c.toUpperCase()), sub: a.web ? 'Google + Gemini' : 'Gemini', text: a.text, chips: a.chips }; openHud('info'); } };
+    // the cloud brain first (shared memory + one conversation for every device), Gemini directly if it can't
+    const a = await cloudAsk(question).catch(e => { console.warn('brain:', e.message); return null; }) || await gemini(question).catch(() => null);
+    if (a) return { reply: a.text, cloud: !!a.cloud, act(){ S.info = { title: question.replace(/^./, c => c.toUpperCase()), sub: (a.web ? 'Google + Gemini' : 'Gemini') + (a.cloud ? ' · cerebro' : ''), text: a.text, chips: a.chips }; openHud('info'); } };
     if (wikiQ) return wikiRule(wikiQ).load(); // no internet / no key: Wikipedia
     return { mood:'sarcastic', reply:'No pude conectarme a mi cerebro en internet. Revisa el wifi y pregúntame otra vez.' };
   } };
+}
+
+/* ======================= CLOUD BRAIN (Cloudflare) ======================= */
+// The Echo keeps working alone (everything stays in localStorage). With the brain configured it also:
+//  - shares tasks, memory, agenda, city and home with the PC/phone (each save() sends what changed; changes
+//    made elsewhere arrive live over a WebSocket and are applied here);
+//  - asks the brain instead of Gemini directly (one conversation and one memory for every device);
+//  - queues changes while offline and sends them when the connection comes back.
+// Rows carry an id made here and `updated` (ms); the newest `updated` wins on both sides.
+const CLOUD = { key: null, v: Number(store.get('jarvis.cloudV') || 0), ws: null, live: false, started: false,
+  snap: JSON.parse(store.get('jarvis.cloudSnap') || '{}'),   // last state shared per list: { tasks: {id: json} }
+  queue: JSON.parse(store.get('jarvis.cloudQueue') || '{}') }; // rows not sent yet: { tasks: {id: row} }
+const cloudKey = () => (CLOUD.key ??= (host('secret', 'brain') || '').trim());
+const cloudOn = () => !!(CONFIG.BRAIN_URL && cloudKey());
+const newId = p => p + '-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+// local list <-> cloud table
+const SYNC = {
+  tasks: { table:'tasks',    toRow: x => ({ id:x.id, text:x.text, done:!!x.done, created:x.created || null }),
+           fromRow: r => ({ id:r.id, text:r.text, done:!!r.done, created:r.created, updated:r.updated }) },
+  facts: { table:'memories', toRow: x => ({ id:x.id, text:x.text, kind:'fact', created:x.at || null, source:'echo' }),
+           fromRow: r => ({ id:r.id, text:r.text, at:r.created || r.updated, updated:r.updated }) },
+  sched: { table:'schedule', toRow: x => ({ id:x.id, kind:x.kind, at:x.at, label:x.label || '' }),
+           fromRow: r => ({ id:r.id, kind:r.kind, at:r.at, label:r.label, updated:r.updated }) },
+};
+const SETTINGS = ['city', 'home'];
+const byTable = t => Object.keys(SYNC).find(k => SYNC[k].table === t);
+
+async function cloudApi(path, body){
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const r = await fetch(CONFIG.BRAIN_URL + path, { method: body ? 'POST' : 'GET', signal: ctl.signal,
+      headers: { Authorization: 'Bearer ' + cloudKey(), 'X-Device': 'echo', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'brain ' + r.status);
+    return j;
+  } finally { clearTimeout(timer); }
+}
+
+function ensureIds(){ // older items (made before the brain) get an id and a time once
+  for (const k of Object.keys(SYNC)) {
+    let fixed = false;
+    for (const x of S[k]) {
+      if (typeof x.id !== 'string') { x.id = x.id != null ? 'echo-' + String(x.id).replace('.', '') : newId('echo'); fixed = true; }
+      if (!x.updated) { x.updated = Date.now(); fixed = true; }
+    }
+    if (fixed) store.set('jarvis.' + k, JSON.stringify(S[k]));
+  }
+}
+
+/** Called by every save(k): queue what changed in that list since it was last shared, then send. */
+function cloudSave(k){
+  if (!CLOUD.started) return;
+  const now = Date.now();
+  if (SETTINGS.includes(k)) {
+    const s = JSON.stringify(S[k] ?? null), snap = CLOUD.snap.settings ||= {};
+    if (!S[k] || snap[k] === s) return; // unchanged since last shared
+    snap[k] = s; store.set('jarvis.cloudSnap', JSON.stringify(CLOUD.snap));
+    queueRow('settings', { id:k, value:S[k], updated:now }); return flush();
+  }
+  const sy = SYNC[k]; if (!sy) return;
+  const prev = CLOUD.snap[k] || {}, cur = {};
+  let touched = false;
+  for (const x of S[k]) {
+    if (typeof x.id !== 'string') { x.id = newId('echo'); touched = true; }
+    const s = JSON.stringify(sy.toRow(x)); cur[x.id] = s;
+    if (prev[x.id] !== s) { x.updated = now; touched = true; queueRow(sy.table, { ...sy.toRow(x), updated: now }); }
+  }
+  for (const id of Object.keys(prev)) if (!(id in cur)) queueRow(sy.table, { id, deleted:true, updated: now });
+  CLOUD.snap[k] = cur; store.set('jarvis.cloudSnap', JSON.stringify(CLOUD.snap));
+  if (touched) store.set('jarvis.' + k, JSON.stringify(S[k])); // the new ids / times
+  flush();
+}
+function queueRow(table, row){ (CLOUD.queue[table] ||= {})[row.id] = row; store.set('jarvis.cloudQueue', JSON.stringify(CLOUD.queue)); }
+
+let flushing = false;
+async function flush(){
+  if (!cloudOn() || flushing) return;
+  const changes = {}; let n = 0;
+  for (const [t, rows] of Object.entries(CLOUD.queue)) { const list = Object.values(rows); if (list.length) { changes[t] = list; n += list.length; } }
+  if (!n) return;
+  flushing = true;
+  try {
+    await cloudApi('/api/sync', { changes });
+    for (const [t, list] of Object.entries(changes)) for (const r of list) {
+      if (CLOUD.queue[t] && CLOUD.queue[t][r.id] === r) delete CLOUD.queue[t][r.id]; // unless it changed again meanwhile
+    }
+    store.set('jarvis.cloudQueue', JSON.stringify(CLOUD.queue));
+  } catch (e) { console.warn('brain: offline, will retry', e.message); }
+  finally { flushing = false; }
+}
+setInterval(flush, 30000);
+
+/** Rows from the brain (a pull or a live push): apply the newer ones here, without sending them back. */
+function applyRemote(changes){
+  let ui = false;
+  for (const [t, rows] of Object.entries(changes || {})) {
+    if (t === 'settings') {
+      for (const r of rows) if (SETTINGS.includes(r.id) && !r.deleted && r.value && JSON.stringify(S[r.id]) !== JSON.stringify(r.value)) {
+        S[r.id] = r.value; store.set('jarvis.' + r.id, JSON.stringify(r.value));
+        (CLOUD.snap.settings ||= {})[r.id] = JSON.stringify(r.value);
+        if (r.id === 'city') getWeather().catch(() => {}); else setDeviceLocation();
+      }
+      continue;
+    }
+    const k = byTable(t); if (!k) continue;
+    const sy = SYNC[k], snap = CLOUD.snap[k] ||= {};
+    for (const r of rows) {
+      if (CLOUD.queue[t] && CLOUD.queue[t][r.id]) continue; // a local change still waiting to be sent wins for now
+      const i = S[k].findIndex(x => x.id === r.id);
+      if (r.deleted) { if (i >= 0) { S[k].splice(i, 1); ui = true; } delete snap[r.id]; continue; }
+      if (i >= 0 && (S[k][i].updated || 0) >= r.updated) continue;
+      const item = sy.fromRow(r);
+      if (i >= 0) S[k][i] = item; else S[k].push(item);
+      snap[r.id] = JSON.stringify(sy.toRow(item)); ui = true;
+    }
+    if (k === 'sched') S.sched.sort((a, b) => a.at - b.at);
+    store.set('jarvis.' + k, JSON.stringify(S[k]));
+  }
+  store.set('jarvis.cloudSnap', JSON.stringify(CLOUD.snap));
+  if (ui) { refreshSchedUI(); if (S.hud === 'calendar' || S.hud === 'clock') openHud(S.hud); }
+}
+
+async function pull(){
+  for (let i = 0; i < 20; i++) {
+    const j = await cloudApi('/api/sync?since=' + CLOUD.v);
+    applyRemote(j.changes); CLOUD.v = j.v; store.set('jarvis.cloudV', String(j.v));
+    if (!j.more) break;
+  }
+}
+
+function connectCloud(){
+  if (!cloudOn()) return;
+  const ws = new WebSocket(CONFIG.BRAIN_URL.replace(/^http/, 'ws') + '/api/ws?device=echo', ['jarvis', cloudKey()]);
+  CLOUD.ws = ws;
+  ws.onopen = async () => { CLOUD.live = true; console.log('brain: live'); try { await pull(); } catch {} flush(); };
+  ws.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.type === 'changes' && m.from !== 'echo') { applyRemote(m.changes); CLOUD.v = Math.max(CLOUD.v, m.v); store.set('jarvis.cloudV', String(CLOUD.v)); }
+    else if (m.type === 'say' && m.from !== 'echo' && (m.to || 'echo') === 'echo') {
+      toFront(); respond({ mood:'happy', gesture:'wink', reply: m.text }, ++runId); // "say it on the Echo" from the phone
+    }
+    else if (m.type === 'paired') { const id = ++runId; respond({ mood:'happy', gesture:'joy', reply:'Listo, vinculé tu nuevo dispositivo.' }, id); }
+  };
+  ws.onclose = () => { CLOUD.live = false; setTimeout(connectCloud, 5000); };
+}
+setInterval(() => { if (CLOUD.ws && CLOUD.ws.readyState === 1) CLOUD.ws.send('{"type":"ping"}'); }, 25000);
+
+/** The brain answers (shared memory + conversation); null if it can't (offline / not configured). */
+async function cloudAsk(question){
+  if (!cloudOn()) return null;
+  const j = await cloudApi('/api/ask', { text: question });
+  return j.reply ? { text: j.reply, web: !!j.web, chips: j.chips || '', cloud: true } : null;
+}
+function cloudLog(text, reply){ if (cloudOn() && reply) cloudApi('/api/log', { text, reply }).catch(() => {}); }
+
+async function cloudStart(){
+  if (!cloudOn()) return console.log('brain: not configured');
+  ensureIds();
+  try { await pull(); } catch (e) { console.warn('brain: start offline', e.message); }
+  CLOUD.started = true;
+  for (const k of [...Object.keys(SYNC), ...SETTINGS]) cloudSave(k); // share what only the Echo has (unchanged items are skipped)
+  connectCloud();
 }
 
 /* ======================= ANDROID APPS ======================= */
@@ -2003,6 +2184,7 @@ $('#conn').innerHTML = [
    ['pon un temporizador', { kind:'timer' }, 'determined'], ['x', { reply:'No pude consultar el clima.' }, 'dead']]
   .forEach(([s, r, g]) => console.assert(gestureFor(s, r) === g, 'gestureFor', s, '->', gestureFor(s, r)));
   console.assert(interpret('muéstrame tus caras').kind === 'faces', 'faces');
+  ['vincula mi celular', 'conecta mi computadora', 'vincular mi teléfono'].forEach(s => console.assert(interpret(s).kind === 'pair', 'pair', s, '->', interpret(s).kind));
   [['cuanto es veinticinco por cuatro', 100], ['cuanto es dos mil trescientos mas cien', 2400], ['raiz cuadrada de ochenta y uno', 9],
    ['el quince por ciento de doscientos', 30], ['cuanto es diez entre cuatro', 2.5], ['cuanto es tres al cuadrado', 9], ['cuanto es 7 x 8', 56],
    ['cuanto es tres coma cinco por dos', 7], ['cuanto es ciento veinte menos veinte', 100], ['cuanto es mil quinientos dividido entre tres', 500],
@@ -2033,6 +2215,7 @@ $('#wxPill').onclick = () => openHud('weather');
 $('#timerPill').onclick = () => openHud('clock');
 if (S.city) getWeather().catch(() => {});
 setDeviceLocation();
+setTimeout(cloudStart, 1500); // after the boot work: pull from the brain, share local changes, go live
 if (S.bright >= 0) host('brightness', S.bright);
 $('#devBtn').hidden = !!window.JarvisHost; // dev tools stay on the PC preview (key D still works with a keyboard)
 $('#nav [data-hud=inbox]').hidden = !CONFIG.SUPABASE_URL;

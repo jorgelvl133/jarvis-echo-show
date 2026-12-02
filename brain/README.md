@@ -1,0 +1,64 @@
+# Cerebro de Jarvis (Cloudflare)
+
+Un solo cerebro para el Echo, la PC y el celular: misma memoria, mismas tareas, misma conversación.
+
+- **URL:** https://jarvis-brain.jorgelvl133.workers.dev
+- **App web para PC y celular:** la misma URL. Se instala como app desde el navegador. La primera vez se vincula con un código de 6 dígitos que muestra el Echo al decirle «Hey Jarvis, vincula mi celular».
+
+## Diseño
+
+```
+Echo / PC / celular ──HTTPS + WebSocket──▶ Worker (clave, CORS, app web)
+                                              │
+                                              ▼
+                               Durable Object "Brain" (uno por usuario)
+                               ├─ SQLite: tasks, memories, schedule, settings, messages, devices
+                               ├─ WebSockets con hibernación (los cambios llegan al instante)
+                               └─ Gemini (la clave es un secreto del Worker)
+```
+
+- **Por qué un Durable Object con SQLite y no D1:** la lógica y los datos viven en la misma máquina, así que cada consulta tarda microsegundos (con D1 sería un viaje de red). Ese mismo objeto mantiene los WebSockets. Escala con un objeto por usuario.
+- **Sincronización:**
+  - Cada fila lleva `id` (lo crea el dispositivo, sirve sin internet), `updated` (milisegundos), `v` (versión global que asigna el cerebro) y `deleted` (marca de borrado, para que los demás dispositivos se enteren).
+  - Gana el `updated` más nuevo.
+  - Un dispositivo pide «cambios desde la versión N» y envía filas completas.
+- **Crecer sin migraciones:** cada tabla tiene una columna `data` (JSON) para campos nuevos. Los cambios de esquema van al final de `MIGRATIONS` en `src/index.js`, nunca se editan los ya publicados.
+
+## API
+
+Todas las rutas son `/api/...` y van con `Authorization: Bearer <BRAIN_KEY>` y `X-Device: echo|pc-xxxx|phone-xxxx`.
+
+| Ruta | Para qué |
+|---|---|
+| `GET /api/health` | ¿Vivo? (sin clave) |
+| `GET /api/sync?since=N` | Cambios desde la versión N (`more: true` → pedir de nuevo desde `v`) |
+| `POST /api/sync` `{changes:{tasks:[...], memories:[...], schedule:[...], settings:[...]}}` | Guardar filas |
+| `POST /api/ask` `{text}` | Pregunta a Jarvis (memoria + conversación compartida) |
+| `POST /api/log` `{text, reply}` | Lo que un dispositivo respondió solo, para que la conversación sea una |
+| `GET /api/messages?limit=50` | Conversación compartida |
+| `POST /api/say` `{text, to:'echo'}` | Que el Echo diga algo en voz alta |
+| `POST /api/pair/new` → `{code}` / `POST /api/pair/claim` `{code}` → `{key}` | Vincular un dispositivo (código de 6 dígitos, 5 minutos, 5 intentos) |
+| `GET /api/stats` | Conteos, dispositivos, tamaño de la base |
+| `GET /api/ws` (subprotocolo `['jarvis', clave]`) | Eventos en vivo: `changes`, `say`, `messages`, `paired` |
+
+## Desarrollo
+
+```powershell
+cd brain
+npm install
+npx wrangler dev --port 8787     # cerebro local; secretos en .dev.vars (BRAIN_KEY, GEMINI_KEY)
+node test/smoke.mjs              # 34 pruebas contra el local (escribe datos de prueba)
+npx wrangler deploy              # publicar
+$env:BASE="https://jarvis-brain.jorgelvl133.workers.dev"; node test/smoke.mjs --light   # pruebas sin escribir datos
+```
+
+**Secretos** (nunca en el repo):
+- Las claves se cargan con `wrangler secret put BRAIN_KEY` y `wrangler secret put GEMINI_KEY`.
+- En la PC están en `..\secrets\brain.txt` y `..\secrets\gemini.txt`.
+- En el Echo están en `Android/data/com.jarvis.os/files/brain.txt`.
+
+## Siguientes etapas
+
+1. Memoria larga con Vectorize.
+2. «Pregúntale a Claude / ChatGPT» con AI Gateway y tope de gasto.
+3. WhatsApp oficial o Telegram.

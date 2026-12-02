@@ -1,0 +1,17 @@
+{
+  "name": "jarvis-brain",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "test": "node test/smoke.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  },
+  "allowScripts": {
+    "workerd@1.20261129.1": true,
+    "esbuild@0.28.2": true
+  }
+}

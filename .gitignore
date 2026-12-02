@@ -13,3 +13,10 @@
 /jarvis-app/*.idsig
 /jarvis-app/*.keystore
 secrets/
+
+# the cloud brain: code yes; its packages, local state and secrets no
+!/brain/
+/brain/node_modules/
+/brain/.wrangler/
+/brain/.dev.vars
+/brain/*.log

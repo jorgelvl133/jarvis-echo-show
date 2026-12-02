@@ -1,0 +1,120 @@
+// End-to-end checks for the brain. Local (full, writes test data):  node test/smoke.mjs
+// Deployed (read-only + one question):  BASE=https://jarvis-brain.<you>.workers.dev node test/smoke.mjs --light
+import { readFileSync } from 'node:fs';
+
+const BASE = process.env.BASE || 'http://127.0.0.1:8787';
+const KEY = readFileSync(new URL('../../secrets/brain.txt', import.meta.url), 'utf8').trim();
+const LIGHT = process.argv.includes('--light');
+let failed = 0, passed = 0;
+const ok = (cond, name, extra = '') => { if (cond) passed++; else { failed++; console.log('FAIL', name, extra); } };
+const api = async (path, { method = 'GET', body, key = KEY, device = 'test' } = {}) => {
+  const r = await fetch(BASE + path, { method, headers: { ...(key ? { Authorization: 'Bearer ' + key } : {}), 'X-Device': device, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  let j = null; try { j = await r.json(); } catch { /* not json */ }
+  return { status: r.status, j, headers: r.headers };
+};
+const wsUrl = BASE.replace(/^http/, 'ws') + '/api/ws?device=';
+function socket(device, key = KEY) {
+  return new Promise((res, rej) => {
+    const ws = new WebSocket(wsUrl + device, ['jarvis', key]), events = [];
+    ws.onmessage = e => events.push(JSON.parse(e.data));
+    ws.onopen = () => res({ ws, events });
+    ws.onerror = () => rej(new Error('ws error'));
+    setTimeout(() => rej(new Error('ws timeout')), 8000);
+  });
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const uid = p => p + '-' + Math.random().toString(36).slice(2, 10);
+
+// --- open and auth
+let r = await api('/api/health', { key: null });
+ok(r.status === 200 && r.j.ok, 'health');
+ok((await api('/api/stats', { key: null })).status === 401, 'no key -> 401');
+ok((await api('/api/stats', { key: 'wrong' })).status === 401, 'wrong key -> 401');
+ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-right key -> 401');
+r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
+ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
+r = await api('/api/stats');
+ok(r.status === 200 && r.j.schema === 1, 'stats + schema', JSON.stringify(r.j));
+const ws = await socket('pc-test');
+ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
+let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
+ok(bad, 'websocket with wrong key refused');
+
+if (!LIGHT) {
+  // --- sync: insert, read back with types
+  const v0 = (await api('/api/sync?since=0')).j.v;
+  const t1 = uid('t'), t2 = uid('t'), m1 = uid('m'), s1 = uid('s'), now = Date.now();
+  r = await api('/api/sync', { method: 'POST', device: 'echo-test', body: { changes: {
+    tasks: [{ id: t1, text: 'comprar pan', done: false, created: now, updated: now }, { id: t2, text: 'llamar a mamá', done: true, updated: now, data: { prio: 2 } }],
+    memories: [{ id: m1, text: 'Mi perro se llama Rocky y es un beagle', kind: 'fact', importance: 0.9, updated: now }],
+    schedule: [{ id: s1, kind: 'alarm', at: now + 3600e3, label: 'Alarma de prueba', updated: now }],
+    settings: [{ id: 'city', value: { name: 'Lima', country: 'Perú', lat: -12.05, lon: -77.04 }, updated: now }],
+    hackers: [{ id: 'x', text: 'nope' }],
+    tasks_bad: 'nope',
+  } } });
+  ok(r.status === 200 && r.j.accepted.tasks.length === 2 && r.j.accepted.memories.length === 1 && !r.j.accepted.hackers, 'push accepted', JSON.stringify(r.j));
+  ok(r.j.v === v0 + 5, 'one version per row', `${v0} -> ${r.j.v}`);
+  r = await api('/api/sync?since=' + v0);
+  const tt = Object.fromEntries(r.j.changes.tasks.map(x => [x.id, x]));
+  ok(tt[t1] && tt[t1].done === false && tt[t1].text === 'comprar pan' && tt[t2].done === true && tt[t2].data.prio === 2, 'types round-trip', JSON.stringify(tt));
+  ok(r.j.changes.settings[0].value.name === 'Lima', 'json setting round-trip');
+  ok(r.j.changes.schedule[0].at === now + 3600e3, 'integer timestamp round-trip');
+  await wait(300);
+  ok(ws.events.some(e => e.type === 'changes' && e.from === 'echo-test' && e.changes.tasks && e.changes.tasks.length === 2), 'live broadcast of changes', JSON.stringify(ws.events.map(e => e.type)));
+
+  // --- last write wins + tombstones
+  r = await api('/api/sync', { method: 'POST', body: { changes: { tasks: [{ id: t1, text: 'VIEJO', updated: now - 1000 }] } } });
+  ok(!r.j.accepted.tasks, 'older write rejected');
+  r = await api('/api/sync', { method: 'POST', body: { changes: { tasks: [{ id: t1, text: 'comprar pan integral', done: true, updated: now + 1000 }] } } });
+  ok(r.j.accepted.tasks && r.j.accepted.tasks[0] === t1, 'newer write accepted');
+  const v1 = r.j.v;
+  r = await api('/api/sync', { method: 'POST', body: { changes: { tasks: [{ id: t2, deleted: true, updated: now + 2000 }, { text: 'sin id' }, { id: '' }] } } });
+  ok(r.j.accepted.tasks && r.j.accepted.tasks.length === 1, 'tombstone accepted, rows without id ignored', JSON.stringify(r.j));
+  r = await api('/api/sync?since=' + v1);
+  const dead = r.j.changes.tasks.find(x => x.id === t2);
+  ok(dead && dead.deleted === true && dead.text === '', 'tombstone synced with defaults', JSON.stringify(dead));
+  r = await api('/api/sync?since=' + (v1 - 1));
+  ok(r.j.changes.tasks.find(x => x.id === t1).text === 'comprar pan integral', 'newer text kept');
+
+  // --- paging
+  const many = Array.from({ length: 1100 }, (_, i) => ({ id: uid('p' + i), text: 'tarea ' + i, updated: now }));
+  const vBefore = (await api('/api/sync?since=0')).j.v;
+  await api('/api/sync', { method: 'POST', body: { changes: { tasks: many } } });
+  r = await api('/api/sync?since=' + vBefore);
+  ok(r.j.more === true && r.j.changes.tasks.length === 1000, 'page 1 of a big sync', `${r.j.more} ${r.j.changes.tasks.length}`);
+  const r2 = await api('/api/sync?since=' + r.j.v);
+  ok(r2.j.more === false && r2.j.changes.tasks.length === 100, 'page 2 of a big sync', `${r2.j.more} ${r2.j.changes.tasks.length}`);
+  await api('/api/sync', { method: 'POST', body: { changes: { tasks: many.map(t => ({ id: t.id, deleted: true, updated: now + 5000 })) } } });
+
+  // --- say, log, pairing
+  r = await api('/api/say', { method: 'POST', body: { text: 'Hola desde el celular', to: 'echo' } });
+  await wait(300);
+  ok(r.status === 200 && ws.events.some(e => e.type === 'say' && e.text === 'Hola desde el celular'), 'say reaches devices');
+  ok((await api('/api/say', { method: 'POST', body: {} })).status === 400, 'say without text -> 400');
+  r = await api('/api/log', { method: 'POST', device: 'echo-test', body: { text: 'qué hora es', reply: 'Son las 10:00.' } });
+  r = await api('/api/messages?limit=5');
+  ok(r.j.messages.some(m => m.text === 'Son las 10:00.' && m.role === 'jarvis'), 'log kept in the shared conversation');
+  ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code: '000000' } })).status === 400, 'claim without code active -> 400');
+  const code = (await api('/api/pair/new', { method: 'POST' })).j.code;
+  ok(/^\d{6}$/.test(code), 'pair code');
+  ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code: code === '123456' ? '654321' : '123456' } })).status === 403, 'wrong code -> 403');
+  r = await api('/api/pair/claim', { method: 'POST', key: null, body: { code, device: 'phone' } });
+  ok(r.status === 200 && r.j.key === KEY, 'right code -> key');
+  ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code } })).status === 400, 'code works once');
+  const c2 = (await api('/api/pair/new', { method: 'POST' })).j.code;
+  for (let i = 0; i < 5; i++) await api('/api/pair/claim', { method: 'POST', key: null, body: { code: 'x' + i } });
+  ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code: c2 } })).status === 400, '5 wrong tries kill the code');
+}
+
+// --- ask: real Gemini call that must use the memory
+r = await api('/api/ask', { method: 'POST', device: 'pc-test', body: { text: LIGHT ? 'Responde solo: listo' : '¿Cómo se llama mi perro?' } });
+ok(r.status === 200 && typeof r.j.reply === 'string' && r.j.reply.length > 0, 'ask answers', JSON.stringify(r.j));
+if (!LIGHT) ok(/rocky/i.test(r.j.reply || ''), 'ask uses the memory', r.j.reply);
+ok((await api('/api/ask', { method: 'POST', body: { text: '' } })).status === 400, 'empty question -> 400');
+ws.ws.send(JSON.stringify({ type: 'ping' }));
+await wait(400);
+ok(ws.events.some(e => e.type === 'pong'), 'ping/pong');
+ws.ws.close();
+
+console.log(`${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

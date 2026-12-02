@@ -1,0 +1,12 @@
+{
+  // Jarvis's brain: one Worker in front of one Durable Object that holds the memory (SQLite) and the live
+  // connections of every device (Echo, PC, phone). Secrets (not here): BRAIN_KEY, GEMINI_KEY.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jarvis-brain",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "durable_objects": { "bindings": [{ "name": "BRAIN", "class_name": "Brain" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Brain"] }],
+  "observability": { "enabled": true }
+}
