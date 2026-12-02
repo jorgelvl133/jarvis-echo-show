@@ -13,6 +13,7 @@ $out = "$root\build"
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory "$out\classes", "$out\assets\jarvis", "$out\lib" | Out-Null
 Copy-Item "$root\..\jarvis-os\index.html" "$out\assets\jarvis\index.html"
+Copy-Item "$root\assets\oww" "$out\assets\oww" -Recurse   # "Hey Jarvis" detector models (openWakeWord)
 Copy-Item "$root\jniLibs\*" "$out\lib" -Recurse   # native libs (Vosk, JNA) go to lib/<abi>/ in the APK
 $libs = (Get-ChildItem "$root\libs" -Filter *.jar).FullName
 
@@ -26,7 +27,8 @@ java -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --min-api 28 --lib $jar --outp
 
 Push-Location $out
 $so = (Get-ChildItem lib -Recurse -File | ForEach-Object { 'lib/' + $_.Directory.Name + '/' + $_.Name })
-jar -u -M -f base.apk classes.dex assets/jarvis/index.html $so; Check 'jar'
+$models = (Get-ChildItem assets\oww -File | ForEach-Object { 'assets/oww/' + $_.Name })
+jar -u -M -f base.apk classes.dex assets/jarvis/index.html $models $so; Check 'jar'
 Pop-Location
 & "$bt\zipalign.exe" -f -p 4 "$out\base.apk" "$out\aligned.apk"; Check 'zipalign'
 

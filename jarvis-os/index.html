@@ -909,7 +909,7 @@ function beep(){ // three short tones, made in code (no sound files)
   } catch (e) { console.warn('beep', e); }
 }
 async function fireSched(it){
-  S.ringing = it; const id = ++runId; stopSpeech(); wakeScreen(); WAKE.awake = false; toFront();
+  S.ringing = it; const id = ++runId; stopSpeech(); wakeScreen(); WAKE.awake = false; toFront(); syncVosk(); // "para" needs Vosk
   setMood('alert'); openHud('ring'); beep();
   await speak(it.kind === 'reminder' ? `Recordatorio: ${it.label}.` : it.kind === 'alarm' ? `Son las ${hm(new Date())}. Hora de despertar.` : `Se acabó el ${it.label.toLowerCase()}.`);
   if (S.ringing !== it || id !== runId) return;
@@ -1126,7 +1126,7 @@ function interpret(raw){
     return { kind:'rps', mood:'happy', reply:'¡Va! Di: Jarvis, piedra. O papel. O tijera.', act(){ S.rps = true; } };
   if (/\b(que puedes hacer|que sabes hacer|ayuda|ayudame|comandos)\b/.test(t))
     return { kind:'help', mood:'happy', reply:'Puedo con tu reloj, el clima, rutas, música, volumen y brillo, cálculos, Wikipedia, recordar cosas y jugar. Te dejo ejemplos en pantalla.',
-             act(){ S.info = { title:'Lo que puedo hacer', sub:'Di «Jarvis» y luego…', text: HELP.map(([k, v]) => `${k}: ${v}`).join('\n') }; openHud('info'); } };
+             act(){ S.info = { title:'Lo que puedo hacer', sub:'Di «Hey Jarvis» y luego…', text: HELP.map(([k, v]) => `${k}: ${v}`).join('\n') }; openHud('info'); } };
 
   // ---- routines
   if (/\b(buenos dias|buen dia)\b/.test(t))
@@ -1326,9 +1326,12 @@ async function respond(r, id){
 const WAKE = { awake:false, timer:0 };
 // text after the wake word, '' if only the wake word, null if there is no wake word
 function wakeSplit(t){ const m = t.match(/\bjarvis\b(.*)$/); return m ? m[1].trim() : null; }
-// Vosk (offline) only listens for "Jarvis"; the command after it goes to Google's recognizer, which understands
-// normal-speed speech far better. Any Google failure (no internet...) means Vosk alone for 10 minutes.
+// "Hey Jarvis" is spotted by a small offline detector (Java). The command after it goes to Google's recognizer,
+// which understands normal-speed Spanish far better; Vosk (offline, heavy) only listens when Google can't
+// (no internet, another app in front) or an alarm rings. Any Google failure means Vosk alone for 10 minutes.
 const GOOGLE = { on:false, offUntil:0, vosk:'' };
+const syncVosk = () => host('voskOn', !!S.ringing || (WAKE.awake && !GOOGLE.on));
+setInterval(syncVosk, 1000); // switching off can lag a second; switching on is called right away where it matters
 const useGoogle = () => S.visible && !!(window.JarvisHost && JarvisHost.listenCommand) && Date.now() > GOOGLE.offUntil;
 let actx;
 function chime(){ // soft "go ahead" tone
@@ -1341,6 +1344,7 @@ function voiceWake(){
   setMood('listening'); caption('Te escucho…', 'you');
   clearTimeout(WAKE.timer);
   if (useGoogle()) { GOOGLE.on = true; GOOGLE.vosk = ''; host('listenCommand'); }
+  else { chime(); syncVosk(); }
   WAKE.timer = setTimeout(() => { // nothing said after "Jarvis"
     WAKE.awake = false; GOOGLE.on = false; if (id === runId) { setMood(baseMood()); caption(null); }
   }, GOOGLE.on ? 15000 : 8000);
@@ -1356,7 +1360,8 @@ function ringVoice(t){ // while something is ringing, "para" works without sayin
 const jarvisVoice = {
   status(s){
     console.log('voice:', s);
-    if (s === 'ready') toast('🎙️ Di <b>«Jarvis»</b> y luego lo que necesites');
+    if (s === 'ready') toast('🎙️ Di <b>«Hey Jarvis»</b> y luego lo que necesites');
+    else if (s === 'ready-vosk') toast('🎙️ Di <b>«Jarvis»</b> y luego lo que necesites'); // no detector: Vosk spots the name
     else if (s.startsWith('error')) toast('Micrófono: ' + esc(s.slice(7)));
   },
   tts(ok){ if (!ok) console.warn('voice: no TTS engine, captions only'); },
@@ -1372,6 +1377,11 @@ const jarvisVoice = {
     if (!['idle', 'happy', 'listening'].includes(S.mood)) return;
     lookT = { x: clamp(x * 60, -60, 60), y: clamp(y * 34, -34, 34) };
     followUntil = now + 1500; // pauses the random glances while you're there
+  },
+  wake(score){ // the "Hey Jarvis" detector fired
+    console.log('voice: hey jarvis', score);
+    if (S.ringing || WAKE.awake || GOOGLE.on) return;
+    voiceWake();
   },
   partial(t){
     if (ringVoice(t)) return;
@@ -1396,7 +1406,7 @@ const jarvisVoice = {
   gResult(t){
     if (!GOOGLE.on) return;
     GOOGLE.on = false; console.log('voice: google heard', t);
-    const cmd = t.replace(/^\s*(oye\s+)?jarvis[\s,]*/i, '').trim() || GOOGLE.vosk;
+    const cmd = t.replace(/^\s*((oye|hey|hei|ey)\s+)?jarvis[\s,]*/i, '').trim() || GOOGLE.vosk;
     if (!cmd) return /jarvis/i.test(t) ? voiceWake() : wakeEnd(); // said "Jarvis" again: keep listening
     WAKE.awake = false; clearTimeout(WAKE.timer);
     runCommand(cmd, false);
@@ -1404,9 +1414,9 @@ const jarvisVoice = {
   gError(code){ // 6 = nothing said, 7 = not understood; anything else (network, busy, permission): Vosk for a while
     if (!GOOGLE.on) return;
     GOOGLE.on = false; console.warn('voice: google error', code);
-    if (code === -2) return; // Google still starting (just rebooted): Vosk takes this command, Google the next one
+    if (code === -2) return syncVosk(); // Google still starting (just rebooted): Vosk takes this command, Google the next one
     if (code !== 6 && code !== 7) { // still awake: full Vosk takes the command (say it again)
-      GOOGLE.offUntil = Date.now() + 10 * 60000;
+      GOOGLE.offUntil = Date.now() + 10 * 60000; syncVosk();
       caption('Sin internet: repítemelo', 'you'); return;
     }
     if (GOOGLE.vosk) { WAKE.awake = false; clearTimeout(WAKE.timer); return runCommand(GOOGLE.vosk, false); }

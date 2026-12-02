@@ -56,7 +56,7 @@ settings put global window_animation_scale 0.5
 
 ## Lo que hace Jarvis
 
-Se dice «**Jarvis**» y luego el comando, todo en una frase o en dos.
+Se dice «**Hey Jarvis**», se espera un tono suave y se habla normal, en español. «Hey Jarvis» lo detecta un modelo pequeño de [openWakeWord](https://github.com/dscripka/openWakeWord) (ONNX Runtime, sin internet; modelos CC BY-NC-SA 4.0, uso personal). Lo que dices después lo transcribe el reconocedor de Google; sin internet, Vosk.
 
 - **Reloj:** temporizadores, alarmas («despiértame a las siete y media») y recordatorios («recuérdame sacar la basura a las ocho de la noche»).
 - **Clima:** Open-Meteo, con «mi ciudad es…».

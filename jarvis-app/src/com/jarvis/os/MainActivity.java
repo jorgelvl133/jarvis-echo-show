@@ -33,7 +33,6 @@ import org.json.JSONObject;
 import org.vosk.Model;
 import org.vosk.Recognizer;
 import org.vosk.android.RecognitionListener;
-import org.vosk.android.SpeechService;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -51,7 +50,7 @@ public class MainActivity extends Activity {
     private static final float RATE = 16000f;
 
     private WebView web;
-    private SpeechService speech;      // null until the model is loaded
+    private Ear speech;                // null until the models are loaded
     private boolean listening;         // mic should be on (activity visible)
     private TextToSpeech tts;
     private volatile boolean ttsReady;
@@ -108,15 +107,22 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     File dir = new File(getExternalFilesDir(null), "model-es");
-                    // Tried: a closed word list ["jarvis", ..., "[unk]"] never matched the user's "Jarvis" in 3 tests; the full model does sometimes.
+                    // Vosk mishears the English name "Jarvis" (and a closed word list never matched it): a dedicated
+                    // "Hey Jarvis" detector wakes Jarvis; Vosk stays for offline commands and alarms.
                     final Recognizer rec = new Recognizer(new Model(dir.getAbsolutePath()), RATE);
+                    Oww detector = null;
+                    try { detector = new Oww(MainActivity.this); }
+                    catch (Exception e) { android.util.Log.w("ear", "no wake detector, Vosk listens for jarvis", e); }
+                    final Oww oww = detector;
                     runOnUiThread(new Runnable() {
                         public void run() {
                             try {
-                                speech = new SpeechService(rec, RATE);
+                                speech = new Ear(oww, rec, new Ear.Wake() {
+                                    public void heard(float s) { js("jarvisVoice.wake(" + s + ")"); }
+                                });
                                 listening = false;
                                 resumeMic();
-                                js("jarvisVoice.status('ready')");
+                                js("jarvisVoice.status('" + (oww != null ? "ready" : "ready-vosk") + "')");
                             } catch (Exception e) { voiceError(e); }
                         }
                     });
@@ -360,6 +366,27 @@ public class MainActivity extends Activity {
             AudioManager am = getSystemService(AudioManager.class);
             am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, k));
             am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, k));
+        }
+
+        /** Vosk understands everything only while needed (alarm ringing, command without Google): it costs ~40% of a core. */
+        @JavascriptInterface
+        public void voskOn(boolean on) { if (speech != null) speech.voskOn = on; }
+
+        /** Debug: best "Hey Jarvis" score over a 16 kHz mono 16-bit WAV file (tunes the threshold without talking to it). */
+        @JavascriptInterface
+        public float testWake(String path) {
+            try {
+                byte[] b = java.nio.file.Files.readAllBytes(new File(path).toPath());
+                int d = 12; // samples start after the "data" chunk header (its offset varies by writer)
+                while (d + 8 <= b.length && !(b[d] == 'd' && b[d + 1] == 'a' && b[d + 2] == 't' && b[d + 3] == 'a')) d++;
+                java.nio.ShortBuffer s = java.nio.ByteBuffer.wrap(b, d + 8, b.length - d - 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+                Oww o = new Oww(MainActivity.this);
+                short[] chunk = new short[Oww.CHUNK];
+                float best = 0;
+                while (s.remaining() >= chunk.length) { s.get(chunk); best = Math.max(best, o.process(chunk)); }
+                o.close();
+                return best;
+            } catch (Exception e) { android.util.Log.w("ear", "testWake", e); return -1; }
         }
 
         @JavascriptInterface
