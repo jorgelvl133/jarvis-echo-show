@@ -40,9 +40,12 @@ class FaceWatch {
     private boolean front;
     private long lastFrame, lastSent, failedAt = -1L << 30;
     private boolean seen;
-    private FaceDetector detector;
-    private Bitmap frame;
-    private int[] px;
+    private FaceDetector detector, winDetector;
+    private Bitmap frame, winFrame;
+    private int[] px, winPx;
+    private byte[] bytes;
+    private static final int WIN_W = 160, WIN_H = 120; // tracking window, in the ~320-wide frame
+    private float lastX = -1, lastY;                   // last face center in that frame (-1: search everywhere)
 
     FaceWatch(Context ctx, Sink sink) {
         this.ctx = ctx;
@@ -61,7 +64,7 @@ class FaceWatch {
     void stop()  { bg.post(new Runnable() { public void run() { wanted = false; bg.removeCallbacks(probe); resting = false; close(); } }); }
 
     // Nobody in front for a minute: the camera (and its driver, ~25% CPU) rests, looking for ~3 s every 10 s.
-    private static final long AWAY_MS = 60000, LOOK_MS = 3000, REST_MS = 10000;
+    private static final long AWAY_MS = 60000, LOOK_MS = 2500, REST_MS = 5000;
     private boolean resting;
     private long openedAt, seenAt;
     private final Runnable probe = new Runnable() { public void run() { resting = false; if (wanted) open(); } };
@@ -143,6 +146,7 @@ class FaceWatch {
         if (session != null) { try { session.close(); } catch (Exception ignored) {} session = null; }
         if (dev != null) { dev.close(); dev = null; }
         if (reader != null) { reader.close(); reader = null; }
+        lastX = -1;
         if (seen) { seen = false; sink.face(false, 0, 0); }
     }
 
@@ -151,7 +155,8 @@ class FaceWatch {
         if (img == null) return;
         try {
             long now = SystemClock.uptimeMillis();
-            if (now - lastFrame < (seen ? 450 : 900)) return; // ~2/s while someone is there, ~1/s to notice someone arriving
+            // ~9/s while following someone (small window around them), 2/s to notice someone arriving (whole frame)
+            if (now - lastFrame < (seen ? 110 : 500)) return;
             lastFrame = now;
             int w = img.getWidth(), h = img.getHeight();
             int k = Math.max(1, w / 320), sw = (w / k) & ~1, sh = h / k; // ~320 wide: far faces stay big enough; even width for FaceDetector
@@ -159,23 +164,43 @@ class FaceWatch {
                 detector = new FaceDetector(sw, sh, 1);
                 frame = Bitmap.createBitmap(sw, sh, Bitmap.Config.RGB_565);
                 px = new int[sw * sh];
+                winDetector = new FaceDetector(WIN_W, WIN_H, 1);
+                winFrame = Bitmap.createBitmap(WIN_W, WIN_H, Bitmap.Config.RGB_565);
+                winPx = new int[WIN_W * WIN_H];
             }
             Image.Plane luma = img.getPlanes()[0];
             ByteBuffer buf = luma.getBuffer();
             int row = luma.getRowStride(), step = luma.getPixelStride();
-            for (int y = 0; y < sh; y++)
-                for (int x = 0; x < sw; x++) {
-                    int g = buf.get(y * k * row + x * k * step) & 0xff;
-                    px[y * sw + x] = 0xff000000 | (g << 16) | (g << 8) | g;
+            if (bytes == null || bytes.length < buf.remaining()) bytes = new byte[buf.remaining()];
+            buf.get(bytes, 0, buf.remaining()); // one bulk copy: per-pixel ByteBuffer.get was slow
+            // Tracking: once a face is found, search only a 160x120 window around it (4x less work than the frame);
+            // lost in the window -> the whole frame next time.
+            boolean win = seen && lastX >= 0 && sw >= WIN_W && sh >= WIN_H;
+            int ox = win ? Math.max(0, Math.min(sw - WIN_W, (int) lastX - WIN_W / 2)) : 0;
+            int oy = win ? Math.max(0, Math.min(sh - WIN_H, (int) lastY - WIN_H / 2)) : 0;
+            int cw = win ? WIN_W : sw, ch = win ? WIN_H : sh;
+            int[] p = win ? winPx : px;
+            for (int y = 0; y < ch; y++) {
+                int base = (oy + y) * k * row;
+                for (int x = 0; x < cw; x++) {
+                    int g = bytes[base + (ox + x) * k * step] & 0xff;
+                    p[y * cw + x] = 0xff000000 | (g << 16) | (g << 8) | g;
                 }
-            frame.setPixels(px, 0, sw, 0, 0, sw, sh);
+            }
+            Bitmap bmp = win ? winFrame : frame;
+            bmp.setPixels(p, 0, cw, 0, 0, cw, ch);
             FaceDetector.Face[] found = new FaceDetector.Face[1];
-            if (detector.findFaces(frame, found) > 0 && found[0].confidence() > .3f) {
+            long t0 = SystemClock.uptimeMillis();
+            boolean hit = (win ? winDetector : detector).findFaces(bmp, found) > 0 && found[0].confidence() > .3f;
+            stat(SystemClock.uptimeMillis() - t0, hit, win);
+            if (hit) {
                 PointF m = new PointF();
                 found[0].getMidPoint(m);
-                report(true, m.x / sw * 2 - 1, m.y / sh * 2 - 1);
+                lastX = ox + m.x; lastY = oy + m.y;
+                report(true, lastX / sw * 2 - 1, lastY / sh * 2 - 1);
                 seenAt = now;
             } else {
+                if (win) lastX = -1;
                 report(false, 0, 0);
                 if (now - seenAt > AWAY_MS && now - openedAt > LOOK_MS) { // nobody around: rest, then look again
                     resting = true; close(); bg.postDelayed(probe, REST_MS);
@@ -186,6 +211,17 @@ class FaceWatch {
         } finally {
             img.close();
         }
+    }
+
+    private long statAt, statMs;
+    private int statN, statHit, statWin;
+    /** Every 30 s: how many searches, how long each took, how many found a face (logcat "face"). */
+    private void stat(long ms, boolean hit, boolean win) {
+        statN++; statMs += ms; if (hit) statHit++; if (win) statWin++;
+        long now = SystemClock.uptimeMillis();
+        if (now - statAt < 30000) return;
+        Log.i("face", statN + " searches (" + statWin + " in the window), " + (statMs / Math.max(1, statN)) + " ms each, " + statHit + " found");
+        statAt = now; statN = statHit = statWin = 0; statMs = 0;
     }
 
     /** Sensor coords (-1..1) -> the screen as you see it: a front camera works like a mirror. */

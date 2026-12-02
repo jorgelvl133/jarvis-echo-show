@@ -638,7 +638,8 @@ function brow(x, w, top, lift, ang, side, alpha, c){
 // shape without competing with the eyes. Gradients only: blur and shadows are too slow on this chip.
 function bezel(bob, fx){
   const s = P.fs * P.sc, W = 440, H = 304;
-  ctx.save(); ctx.translate(P.cx + fx * P.fs, P.cy + bob * P.fs * .4); ctx.rotate(P.tilt * .4); ctx.scale(s, s);
+  // the frame drifts a little with the gaze (about 1/6 of the eyes' travel): the head turning with the eyes
+  ctx.save(); ctx.translate(P.cx + (fx + P.lx * .17) * P.fs, P.cy + (bob * .4 + P.ly * .12) * P.fs); ctx.rotate(P.tilt * .4); ctx.scale(s, s);
   blob(W, H, .42, 0, 0, 0, 0);
   const f = ctx.createLinearGradient(0, -H/2, 0, H/2);
   f.addColorStop(0, 'rgba(255,255,255,.035)'); f.addColorStop(.45, 'rgba(255,255,255,.008)'); f.addColorStop(1, 'rgba(255,255,255,.02)');
