@@ -1326,14 +1326,26 @@ async function respond(r, id){
 const WAKE = { awake:false, timer:0 };
 // text after the wake word, '' if only the wake word, null if there is no wake word
 function wakeSplit(t){ const m = t.match(/\bjarvis\b(.*)$/); return m ? m[1].trim() : null; }
+// Vosk (offline) only listens for "Jarvis"; the command after it goes to Google's recognizer, which understands
+// normal-speed speech far better. Any Google failure (no internet...) means Vosk alone for 10 minutes.
+const GOOGLE = { on:false, offUntil:0, vosk:'' };
+const useGoogle = () => S.visible && !!(window.JarvisHost && JarvisHost.listenCommand) && Date.now() > GOOGLE.offUntil;
+let actx;
+function chime(){ // soft "go ahead" tone
+  try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+        o.frequency.value = 880; g.gain.setValueAtTime(.06, t); g.gain.exponentialRampToValueAtTime(.001, t + .16);
+        o.connect(g).connect(actx.destination); o.start(t); o.stop(t + .18); } catch {}
+}
 function voiceWake(){
   WAKE.awake = true; const id = ++runId; stopSpeech(); wakeScreen();
   setMood('listening'); caption('Te escucho…', 'you');
   clearTimeout(WAKE.timer);
+  if (useGoogle()) { GOOGLE.on = true; GOOGLE.vosk = ''; host('listenCommand'); }
   WAKE.timer = setTimeout(() => { // nothing said after "Jarvis"
-    WAKE.awake = false; if (id === runId) { setMood(baseMood()); caption(null); }
-  }, 8000);
+    WAKE.awake = false; GOOGLE.on = false; if (id === runId) { setMood(baseMood()); caption(null); }
+  }, GOOGLE.on ? 15000 : 8000);
 }
+function wakeEnd(){ WAKE.awake = false; clearTimeout(WAKE.timer); if (S.mood === 'listening') setMood(baseMood()); caption(null); }
 function ringVoice(t){ // while something is ringing, "para" works without saying "Jarvis"
   if (!S.ringing) return false;
   const f = fold(t);
@@ -1363,6 +1375,7 @@ const jarvisVoice = {
   },
   partial(t){
     if (ringVoice(t)) return;
+    if (GOOGLE.on) return; // Google has the mic
     const after = wakeSplit(t);
     if (!WAKE.awake && after !== null) voiceWake();
     if (WAKE.awake && (after ?? t)) caption(after ?? t, 'you');
@@ -1371,11 +1384,32 @@ const jarvisVoice = {
     console.log('voice: heard', t);
     if (ringVoice(t)) return;
     const after = wakeSplit(t);
+    if (GOOGLE.on) { if (after) GOOGLE.vosk = after; return; } // "Jarvis qué hora es" in one breath: kept in case Google missed it
     if (!WAKE.awake && after === null) return; // conversation not meant for Jarvis
     const cmd = after ?? t;
     if (!cmd) { if (!WAKE.awake) voiceWake(); return; } // just "Jarvis": wait for the command
     WAKE.awake = false; clearTimeout(WAKE.timer);
     runCommand(cmd, false);
+  },
+  gReady(){ chime(); },
+  gPartial(t){ if (t && GOOGLE.on) caption(t, 'you'); },
+  gResult(t){
+    if (!GOOGLE.on) return;
+    GOOGLE.on = false; console.log('voice: google heard', t);
+    const cmd = t.replace(/^\s*(oye\s+)?jarvis[\s,]*/i, '').trim() || GOOGLE.vosk;
+    if (!cmd) return /jarvis/i.test(t) ? voiceWake() : wakeEnd(); // said "Jarvis" again: keep listening
+    WAKE.awake = false; clearTimeout(WAKE.timer);
+    runCommand(cmd, false);
+  },
+  gError(code){ // 6 = nothing said, 7 = not understood; anything else (network, busy, permission): Vosk for a while
+    if (!GOOGLE.on) return;
+    GOOGLE.on = false; console.warn('voice: google error', code);
+    if (code !== 6 && code !== 7) { // still awake: full Vosk takes the command (say it again)
+      GOOGLE.offUntil = Date.now() + 10 * 60000;
+      caption('Sin internet: repítemelo', 'you'); return;
+    }
+    if (GOOGLE.vosk) { WAKE.awake = false; clearTimeout(WAKE.timer); return runCommand(GOOGLE.vosk, false); }
+    wakeEnd();
   },
   started(){ console.log('voice: started'); if (nativeStarted) nativeStarted(); },
   spoken(){ console.log('voice: spoken'); const d = nativeSpeakDone; nativeSpeakDone = null; if (d) d(); },

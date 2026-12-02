@@ -16,6 +16,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Base64;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.view.View;
@@ -106,6 +108,7 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     File dir = new File(getExternalFilesDir(null), "model-es");
+                    // Tried: a closed word list ["jarvis", ..., "[unk]"] never matched the user's "Jarvis" in 3 tests; the full model does sometimes.
                     final Recognizer rec = new Recognizer(new Model(dir.getAbsolutePath()), RATE);
                     runOnUiThread(new Runnable() {
                         public void run() {
@@ -129,6 +132,7 @@ public class MainActivity extends Activity {
             String t = field(hyp, "partial");
             if (t.isEmpty() || t.equals(lastPartial)) return; // partials repeat every chunk
             lastPartial = t;
+            android.util.Log.i("ear", "partial: " + t);
             js("jarvisVoice.partial(" + JSONObject.quote(t) + ")");
         }
         public void onResult(String hyp) {
@@ -168,6 +172,41 @@ public class MainActivity extends Activity {
             else if (ok) startVoice();
             else js("jarvisVoice.status('error: sin permiso de micrófono')");
         }
+    }
+
+    /* ---------------- the command after "Jarvis": Google's recognizer (online, far more accurate) ---------------- */
+
+    private SpeechRecognizer google;
+
+    /** Vosk stays the offline ear for "Jarvis"; what follows goes to Google. The page falls back to Vosk on errors. */
+    private void listenCommand() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("jarvisVoice.gError(-1)"); return; }
+        pauseMic(); // one app on the mic at a time
+        if (google == null) {
+            google = SpeechRecognizer.createSpeechRecognizer(this);
+            google.setRecognitionListener(new android.speech.RecognitionListener() {
+                public void onReadyForSpeech(Bundle b) { js("jarvisVoice.gReady()"); }
+                public void onPartialResults(Bundle b) { js("jarvisVoice.gPartial(" + JSONObject.quote(first(b)) + ")"); }
+                public void onResults(Bundle b) { android.util.Log.i("ear", "google: " + first(b)); resumeMic(); js("jarvisVoice.gResult(" + JSONObject.quote(first(b)) + ")"); }
+                public void onError(int e) { android.util.Log.i("ear", "google error " + e); resumeMic(); js("jarvisVoice.gError(" + e + ")"); }
+                public void onBeginningOfSpeech() { }
+                public void onRmsChanged(float db) { }
+                public void onBufferReceived(byte[] b) { }
+                public void onEndOfSpeech() { }
+                public void onEvent(int t, Bundle b) { }
+            });
+        }
+        google.cancel(); // a session still open would answer "busy"
+        google.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-PE")
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName()));
+    }
+
+    private static String first(Bundle b) {
+        java.util.ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        return r == null || r.isEmpty() ? "" : r.get(0);
     }
 
     /* ---------------- camera: the eyes look at whoever is in front ---------------- */
@@ -314,6 +353,9 @@ public class MainActivity extends Activity {
             am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, k));
         }
 
+        @JavascriptInterface
+        public void listenCommand() { runOnUiThread(new Runnable() { public void run() { MainActivity.this.listenCommand(); } }); }
+
         /** A key kept on the Echo, not in the app or the repo: Android/data/com.jarvis.os/files/<name>.txt ("" if missing). */
         @JavascriptInterface
         public String secret(String name) {
@@ -418,6 +460,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (speech != null) speech.shutdown();
+        if (google != null) google.destroy();
         if (tts != null) tts.shutdown();
         super.onDestroy();
     }
