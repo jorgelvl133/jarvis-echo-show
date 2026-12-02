@@ -1478,7 +1478,7 @@ async function respond(r, id){
 /** After a spoken answer, Google listens ~8 s more for a follow-up; silence just ends it. */
 function followUp(){
   if (!useGoogle() || S.ringing || napping || WAKE.awake) return false;
-  WAKE.awake = true; GOOGLE.on = true; GOOGLE.vosk = ''; GOOGLE.follow = true;
+  WAKE.awake = true; GOOGLE.on = true; GOOGLE.vosk = ''; GOOGLE.part = ''; GOOGLE.follow = true;
   setMood('listening'); caption('¿Algo más?', 'you');
   host('listenCommand');
   clearTimeout(WAKE.timer);
@@ -1495,7 +1495,9 @@ function wakeSplit(t){ const m = t.match(/\bjarvis\b(.*)$/); return m ? m[1].tri
 // "Hey Jarvis" is spotted by a small offline detector (Java). The command after it goes to Google's recognizer,
 // which understands normal-speed Spanish far better; Vosk (offline, heavy) only listens when Google can't
 // (no internet, another app in front) or an alarm rings. Any Google failure means Vosk alone for 10 minutes.
-const GOOGLE = { on:false, offUntil:0, vosk:'' };
+const GOOGLE = { on:false, offUntil:0, vosk:'', part:'' }; // part: Google's latest partial, used if its final comes back empty
+// While you're still talking, the "nothing said" timer must not end the command (it used to drop long sentences).
+function keepAwake(ms = 8000){ if (!WAKE.awake) return; clearTimeout(WAKE.timer); WAKE.timer = setTimeout(() => { WAKE.awake = false; GOOGLE.on = false; if (S.mood === 'listening') setMood(baseMood()); caption(null); }, ms); }
 const syncVosk = () => host('voskOn', !!S.ringing || (WAKE.awake && !GOOGLE.on));
 setInterval(syncVosk, 1000); // switching off can lag a second; switching on is called right away where it matters
 const useGoogle = () => S.visible && !!(window.JarvisHost && JarvisHost.listenCommand) && Date.now() > GOOGLE.offUntil;
@@ -1509,7 +1511,7 @@ function voiceWake(){
   WAKE.awake = true; const id = ++runId; stopSpeech(); wakeScreen();
   setMood('listening'); caption('Te escucho…', 'you');
   clearTimeout(WAKE.timer);
-  if (useGoogle()) { GOOGLE.on = true; GOOGLE.vosk = ''; host('listenCommand'); }
+  if (useGoogle()) { GOOGLE.on = true; GOOGLE.vosk = ''; GOOGLE.part = ''; host('listenCommand'); }
   else { chime(); syncVosk(); }
   WAKE.timer = setTimeout(() => { // nothing said after "Jarvis"
     WAKE.awake = false; GOOGLE.on = false; if (id === runId) { setMood(baseMood()); caption(null); }
@@ -1554,7 +1556,7 @@ const jarvisVoice = {
     if (GOOGLE.on) return; // Google has the mic
     const after = wakeSplit(t);
     if (!WAKE.awake && after !== null) voiceWake();
-    if (WAKE.awake && (after ?? t)) caption(after ?? t, 'you');
+    if (WAKE.awake && (after ?? t)) { caption(after ?? t, 'you'); keepAwake(); }
   },
   result(t){
     console.log('voice: heard', t);
@@ -1568,10 +1570,12 @@ const jarvisVoice = {
     runCommand(cmd, false);
   },
   gReady(){ chime(); },
-  gPartial(t){ if (t && GOOGLE.on) caption(t, 'you'); },
+  gPartial(t){ if (t && GOOGLE.on) { GOOGLE.part = t; caption(t, 'you'); keepAwake(); } },
   gResult(t){
     if (!GOOGLE.on) return;
-    GOOGLE.on = false; console.log('voice: google heard', t);
+    GOOGLE.on = false; console.log('voice: google heard', t, '| last partial', GOOGLE.part);
+    // the final can come back empty or cut short after good partials: keep the longer of the two
+    if (GOOGLE.part && (!t || GOOGLE.part.length > t.length + 3)) t = GOOGLE.part;
     const cmd = t.replace(/^\s*((oye|hey|hei|ey)\s+)?jarvis[\s,]*/i, '').trim() || GOOGLE.vosk;
     if (!cmd) return /jarvis/i.test(t) ? voiceWake() : wakeEnd(); // said "Jarvis" again: keep listening
     WAKE.awake = false; clearTimeout(WAKE.timer);
@@ -1579,7 +1583,9 @@ const jarvisVoice = {
   },
   gError(code){ // 6 = nothing said, 7 = not understood; anything else (network, busy, permission): Vosk for a while
     if (!GOOGLE.on) return;
-    GOOGLE.on = false; console.warn('voice: google error', code);
+    GOOGLE.on = false; console.warn('voice: google error', code, '| last partial', GOOGLE.part);
+    const heard = GOOGLE.part.replace(/^\s*((oye|hey|hei|ey)\s+)?jarvis[\s,]*/i, '').trim();
+    if (heard) { WAKE.awake = false; clearTimeout(WAKE.timer); return runCommand(heard, false); } // it heard you, then errored: don't make you repeat
     if (code === -2) return syncVosk(); // Google still starting (just rebooted): Vosk takes this command, Google the next one
     if (code !== 6 && code !== 7) { // still awake: full Vosk takes the command (say it again)
       GOOGLE.offUntil = Date.now() + 10 * 60000; syncVosk();

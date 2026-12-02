@@ -64,6 +64,9 @@ const MIGRATIONS = [
   [ // 4: electricity per device and day (Wh), for "¿cuánto gasté de luz?"
     `CREATE TABLE energy (device TEXT NOT NULL, day TEXT NOT NULL, wh REAL NOT NULL DEFAULT 0, PRIMARY KEY (device, day))`,
   ],
+  [ // 5: each memory's meaning as a vector (Gemini embeddings), so "¿qué bebida me gusta?" finds "le gusta el café"
+    `CREATE TABLE emb (id TEXT PRIMARY KEY, updated INTEGER NOT NULL, vec BLOB NOT NULL)`,
+  ],
 ];
 // deeper thinking (analysis, plans, images, voice) at low thinking effort: ~5 s. Measured Dec 2026: 3.5-flash ~30 s, flash-latest often 503.
 const MODELS_SMART = ['gemini-3-flash-preview', 'gemini-flash-lite-latest'];
@@ -77,7 +80,10 @@ const CATEGORIES = [
 ];
 // Lima residential tariff (BT5B, 31-140 kWh block): Pluz Nov 2026 63.18 ctm/kWh + 18% IGV. Editable: setting "tariff" {perKwh}.
 const TARIFF_DEFAULT = { perKwh: 0.75, currency: 'S/', note: 'BT5B Lima, con IGV' };
-const AGENT_STEPS = 8;      // tool calls per question, at most
+const AGENT_STEPS = 20;     // tool rounds per question, at most (the PC chains several: look, click, type, check)
+// a reply that says it already did something ("he creado", "listo, lo moví") — for catching made-up actions
+const CLAIMS_ACTION = /\b(he|ya|acabo de)\s+(\S+\s+)?\S+(ado|ido|ierto|echo|esto|ito|uelto)\b|^\s*(listo|hecho)\b|\b(lo|la|los|las) (mov[ií]|cre[eé]|orden[eé]|abr[ií]|guard[eé]|borr[eé]|cerr[eé]|puse|agregu[eé])(?![a-záéíóú])/i;
+const EMBED = 'gemini-embedding-001', EMBED_DIMS = 256;
 const SESSION_MS = 5 * 60000; // an agent conversation waiting for a device's tool results expires after this
 
 const CORS = {
@@ -131,6 +137,7 @@ export class Brain extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.vecs = null;          // memory id -> {updated, v: Float32Array}, loaded on first use
     this.sessions = new Map(); // agent conversations waiting for a device's tool results (in memory: they last minutes)
     ctx.blockConcurrencyWhile(async () => this.migrate());
   }
@@ -160,6 +167,7 @@ export class Brain extends DurableObject {
           if (req.method === 'GET') return json(this.changes(Number(url.searchParams.get('since') || 0)));
           return json(this.push(body.changes || {}, device));
         case '/api/ask': return json(await this.ask(body, device));
+        case '/api/search': return json(await this.search(body));
         case '/api/agent': return json(await this.agent(body, device));
         case '/api/activity': return json(this.addActivity(body, device));
         case '/api/activity/summary': return json(this.activitySummary(Number(url.searchParams.get('from') || 0), Number(url.searchParams.get('to') || 0)));
@@ -478,24 +486,72 @@ export class Brain extends DurableObject {
     return m;
   }
 
-  /** The memories worth putting in front of the model for this question: word overlap first, then importance and recency. */
-  relevantMemories(text, max = 14) {
+  /** Texts -> unit vectors of their meaning (one batch call). null if Gemini doesn't answer in time. */
+  async embed(texts, task) {
+    if (!texts.length || !this.env.GEMINI_KEY) return null;
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), task === 'RETRIEVAL_QUERY' ? 2500 : 15000);
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${EMBED}:batchEmbedContents`, { method: 'POST', signal: ctl.signal,
+        headers: { 'x-goog-api-key': this.env.GEMINI_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requests: texts.map(text => ({ model: 'models/' + EMBED, content: { parts: [{ text: String(text).slice(0, 2000) }] }, taskType: task, outputDimensionality: EMBED_DIMS })) }) });
+      if (!r.ok) return null;
+      return ((await r.json()).embeddings || []).map(e => { const v = Float32Array.from(e.values || []), n = Math.hypot(...v) || 1; return v.map(x => x / n); });
+    } catch { return null; } finally { clearTimeout(t); }
+  }
+
+  /** Vectors for memories that have none (or changed since): up to 100 per call, after answering. */
+  async embedMissing() {
+    if (this.embedding) return; this.embedding = true;
+    try {
+      const rows = this.sql.exec(`SELECT m.id, m.text, m.updated FROM memories m LEFT JOIN emb e ON e.id = m.id WHERE m.deleted = 0 AND (e.id IS NULL OR e.updated <> m.updated) LIMIT 100`).toArray();
+      const vs = rows.length ? await this.embed(rows.map(r => r.text), 'RETRIEVAL_DOCUMENT') : null;
+      if (!vs || vs.length !== rows.length) return;
+      this.loadVecs();
+      rows.forEach((r, i) => {
+        this.sql.exec(`INSERT INTO emb (id, updated, vec) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated = excluded.updated, vec = excluded.vec`, r.id, r.updated, vs[i].buffer);
+        this.vecs.set(r.id, { updated: r.updated, v: vs[i] });
+      });
+    } finally { this.embedding = false; }
+  }
+  loadVecs() {
+    if (!this.vecs) this.vecs = new Map(this.sql.exec(`SELECT id, updated, vec FROM emb`).toArray().map(r => [r.id, { updated: r.updated, v: new Float32Array(r.vec) }]));
+    return this.vecs;
+  }
+
+  /** The memories worth putting in front of the model for this question: closest in meaning (embeddings), plus shared
+   *  words, importance and recency. Without embeddings (Gemini slow or down) it falls back to words alone. */
+  async relevantMemories(text, max = 16) {
     const q = new Set(words(text));
-    const rows = this.sql.exec(`SELECT text, kind, importance, updated FROM memories WHERE deleted = 0 ORDER BY importance DESC, updated DESC LIMIT 2000`).toArray();
+    const rows = this.sql.exec(`SELECT id, text, kind, importance, updated FROM memories WHERE deleted = 0 ORDER BY importance DESC, updated DESC LIMIT 2000`).toArray();
+    if (!rows.length) return [];
+    const qv = text && text.length > 3 ? (await this.embed([text], 'RETRIEVAL_QUERY') || [])[0] : null, vecs = qv ? this.loadVecs() : null;
     const now = Date.now();
+    this.later(this.embedMissing());
     return rows.map(r => {
       const w = words(r.text), hits = w.filter(x => q.has(x) || [...q].some(y => y.length > 4 && x.startsWith(y.slice(0, 5)))).length;
-      const age = (now - r.updated) / 86400000;
-      return { r, score: hits * 3 + r.importance + (r.kind === 'pref' ? 1 : 0) + Math.max(0, 1 - age / 30) * .5 };
+      const age = (now - r.updated) / 86400000, e = vecs && vecs.get(r.id);
+      let cos = 0; if (e) for (let i = 0; i < qv.length; i++) cos += qv[i] * e.v[i];
+      // cosine ~0.45 unrelated .. ~0.8 same topic: only the part above 0.5 counts
+      return { r, score: Math.max(0, cos - .5) * 20 + hits * 2 + r.importance + (r.kind === 'pref' ? 1 : 0) + Math.max(0, 1 - age / 30) * .5 };
     }).sort((a, b) => b.score - a.score).slice(0, max).map(x => x.r.text);
   }
 
+  /** A quick web search for a device's tool (the PC's web_search): a short summary, not added to the conversation. */
+  async search(body) {
+    const q = String(body.q || '').trim().slice(0, 500);
+    if (!q) throw Object.assign(new Error('q required'), { status: 400 });
+    const tz = this.settingsMap().tz || TZ_DEFAULT, when = new Date().toLocaleString('es-PE', { timeZone: tz });
+    const out = await this.gemini(`Busca en internet y responde en español con los datos concretos (cifras, fechas, nombres, pasos) en máximo 8 frases. Hoy es ${when}. Si no encuentras algo actual, dilo.`,
+      [{ role: 'user', parts: [{ text: q }] }], [], MODELS);
+    return { ok: true, resumen: out.text, conInternet: out.web };
+  }
+
   /** Everything Jarvis should know before answering: time, place, memories, tasks, agenda, what you're doing on the PC. */
-  systemPrompt(text, device, extra = '') {
+  async systemPrompt(text, device, extra = '') {
     const s = this.settingsMap(), tz = s.tz || TZ_DEFAULT, now = new Date();
     const when = now.toLocaleString('es-PE', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     const city = s.city && s.city.name ? `${s.city.name}${s.city.country ? ', ' + s.city.country : ''}` : 'Perú';
-    const mems = this.relevantMemories(text);
+    const mems = await this.relevantMemories(text);
     const tasks = this.sql.exec(`SELECT text FROM tasks WHERE deleted = 0 AND done = 0 ORDER BY coalesce(due, 9e15), created LIMIT 8`).toArray().map(r => r.text);
     const soon = this.sql.exec(`SELECT kind, at, label FROM schedule WHERE deleted = 0 AND at > ? ORDER BY at LIMIT 5`, now.getTime()).toArray()
       .map(r => `${r.label} (${new Date(r.at).toLocaleString('es-PE', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit' })})`);
@@ -513,16 +569,16 @@ export class Brain extends DurableObject {
     ].filter(Boolean).join('\n');
   }
 
-  /** The shared conversation: the last turns from any device, within the last 2 hours. */
+  /** The shared conversation: the last turns from any device, within the last 3 hours. */
   history() {
-    return this.sql.exec(`SELECT role, text FROM messages WHERE at > ? ORDER BY id DESC LIMIT 12`, Date.now() - 2 * 3600e3).toArray().reverse()
+    return this.sql.exec(`SELECT role, text FROM messages WHERE at > ? ORDER BY id DESC LIMIT 20`, Date.now() - 3 * 3600e3).toArray().reverse()
       .map(m => ({ role: m.role === 'jarvis' ? 'model' : 'user', parts: [{ text: m.text }] }));
   }
 
   async ask(body, device) {
     const text = String(body.text || '').trim().slice(0, 2000);
     if (!text) throw Object.assign(new Error('text required'), { status: 400 });
-    const answer = await this.gemini(this.systemPrompt(text, device), [...this.history(), { role: 'user', parts: [{ text }] }], [], smart(text) ? MODELS_SMART : MODELS);
+    const answer = await this.gemini(await this.systemPrompt(text, device), [...this.history(), { role: 'user', parts: [{ text }] }], [], smart(text) ? MODELS_SMART : MODELS);
     this.addMessage('user', text, device);
     this.addMessage('jarvis', answer.text, device, answer.model);
     this.broadcast({ type: 'messages', from: device });
@@ -556,15 +612,22 @@ export class Brain extends DurableObject {
       if (body.image) parts.push({ inlineData: { mimeType: body.imageType || 'image/jpeg', data: String(body.image) } });
       if (body.audio) parts.push({ inlineData: { mimeType: body.audioType || 'audio/wav', data: String(body.audio) } });
       if (!parts.length) throw Object.assign(new Error('text, image or audio required'), { status: 400 });
-      const tools = Array.isArray(body.tools) ? body.tools.slice(0, 40) : [];
+      const tools = Array.isArray(body.tools) ? body.tools.slice(0, 64) : [];
       s = { id: crypto.randomUUID(), text: text || (body.audio ? '🎤 (mensaje de voz)' : '🖼️ (imagen)'), tools, steps: 0,
-            models: body.image || body.audio || smart(text) ? MODELS_SMART : MODELS,
-            sys: this.systemPrompt(text, device, AGENT_RULES), contents: [...this.history(), { role: 'user', parts }] };
+            // on the PC the model plans multi-step work (look, click, type, check): the thinking model, with the fast one as fallback
+            models: body.image || body.audio || smart(text) || (device.startsWith('pc') && tools.length) ? MODELS_SMART : MODELS,
+            sys: await this.systemPrompt(text, device, AGENT_RULES + (body.context ? '\nSu equipo: ' + String(body.context).slice(0, 600) : '')), contents: [...this.history(), { role: 'user', parts }] };
       this.sessions.set(s.id, s);
     }
     s.at = now;
     if (++s.steps > AGENT_STEPS) { this.sessions.delete(s.id); return this.finish(s, device, { text: 'Me enredé con tantos pasos. Pídemelo de otra forma, más concreto.', model: 'local' }); }
-    const out = await this.gemini(s.sys, s.contents, s.tools, s.models);
+    let out = await this.gemini(s.sys, s.contents, s.tools, s.models);
+    // "Listo, he creado la regla" without having called any tool is a made-up action (seen with the fast fallback model):
+    // ask again, this time obliged to use a tool
+    if (!out.calls.length && s.steps === 1 && s.tools.length && CLAIMS_ACTION.test(out.text)) {
+      console.warn('agent: claimed an action without a tool, retrying', out.model, out.text.slice(0, 120));
+      out = await this.gemini(s.sys, s.contents, s.tools, s.models, null, 'ANY').catch(() => out);
+    }
     if (out.calls.length) { s.contents.push(out.content); return { session: s.id, calls: out.calls }; }
     this.sessions.delete(s.id);
     return this.finish(s, device, out);
@@ -637,23 +700,26 @@ export class Brain extends DurableObject {
 
   /** Google's Gemini. With `tools` (function declarations) it may ask for tool calls instead of answering. Search
    *  grounding needs billing on the key: on "no quota" it answers without search for a day. */
-  async gemini(sys, contents, tools = [], models = MODELS, gen = null) {
+  async gemini(sys, contents, tools = [], models = MODELS, gen = null, toolMode = null) {
     if (!this.env.GEMINI_KEY) throw Object.assign(new Error('GEMINI_KEY secret missing'), { status: 503 });
     let search = !tools.length && !gen && !(Number(this.getMeta('noSearchUntil') || 0) > Date.now()), lastErr = 'no model answered';
     for (const model of models) {
+      // a thinking model that just said "busy" (503) or timed out is skipped for 5 minutes: no 12 s wait on every question
+      if (model !== models[models.length - 1] && (this.downUntil || {})[model] > Date.now()) continue;
       for (const useSearch of search ? [true, false] : [false]) {
         const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), model !== models[models.length - 1] && THINK_LOW.has(model) ? 12000 : 25000); // a slow smart model falls back to the fast one
         try {
           const req = { systemInstruction: { parts: [{ text: sys }] }, contents };
           if (gen || THINK_LOW.has(model)) req.generationConfig = { ...gen, ...(THINK_LOW.has(model) && { thinkingConfig: { thinkingLevel: 'low' } }) };
           if (tools.length) req.tools = [{ functionDeclarations: tools }];
+          if (tools.length && toolMode) req.toolConfig = { functionCallingConfig: { mode: toolMode } };
           else if (useSearch) req.tools = [{ google_search: {} }];
           const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
             method: 'POST', signal: ctl.signal,
             headers: { 'x-goog-api-key': this.env.GEMINI_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(req),
           });
           if (r.status === 429 && useSearch) { this.setMeta('noSearchUntil', String(Date.now() + 24 * 3600e3)); search = false; continue; }
-          if (!r.ok) { lastErr = `${model} ${r.status} ${(await r.text()).slice(0, 200)}`; break; }
+          if (!r.ok) { lastErr = `${model} ${r.status} ${(await r.text()).slice(0, 200)}`; console.warn('gemini', lastErr); if (r.status === 503 || r.status === 429) (this.downUntil ||= {})[model] = Date.now() + 5 * 60000; break; }
           const j = await r.json(), c = j.candidates && j.candidates[0], parts = (c && c.content && c.content.parts) || [];
           const calls = parts.filter(p => p.functionCall).map(p => ({ name: p.functionCall.name, args: p.functionCall.args || {}, id: p.functionCall.id }));
           const text = parts.map(p => p.text || '').join('').replace(/[*#_`]/g, '').replace(/\s+/g, ' ').trim();
@@ -661,7 +727,7 @@ export class Brain extends DurableObject {
           const g = c.groundingMetadata;
           return { text, calls, content: c.content, model,
                    web: !!(g && g.groundingChunks && g.groundingChunks.length), chips: (g && g.searchEntryPoint && g.searchEntryPoint.renderedContent) || '' };
-        } catch (e) { lastErr = `${model} ${e.name === 'AbortError' ? 'timeout' : e.message}`; break; }
+        } catch (e) { lastErr = `${model} ${e.name === 'AbortError' ? 'timeout' : e.message}`; console.warn('gemini', lastErr); if (e.name === 'AbortError') (this.downUntil ||= {})[model] = Date.now() + 5 * 60000; break; }
         finally { clearTimeout(timer); }
       }
     }
@@ -702,9 +768,15 @@ export class Brain extends DurableObject {
 }
 
 const AGENT_RULES = [
-  'Estás en su PC y tienes herramientas para actuar en ella: abrir programas, archivos y webs, buscar archivos, ver la pantalla,',
-  'controlar música y volumen, ventanas, portapapeles y, con su confirmación, comandos. Úsalas cuando ayuden, sin preguntar para cosas inofensivas.',
+  'Estás en su PC y tienes control total de ella con tus herramientas: programas, archivos y carpetas (listar, leer, escribir, mover, papelera), ventanas,',
+  'teclado (atajos y escribir texto), mouse (clic donde veas en la captura), volumen, configuración de Windows, internet (web_search), su ordenador automático de archivos',
+  'y comandos de PowerShell para lo demás. Haz lo que pida sin preguntar si es inofensivo; las herramientas ya piden confirmación para lo riesgoso.',
+  'Para tareas de varios pasos: piensa el plan, ejecútalo paso a paso y comprueba el resultado (para cosas en pantalla, toma un screenshot después de actuar).',
+  'Si una herramienta falla, prueba otra vía antes de rendirte (por ejemplo: si open_app no encuentra el programa, búscalo con search_files o run_command).',
+  'Para usar el mouse, primero mira la pantalla con screenshot y usa las coordenadas de esa imagen. Prefiere atajos de teclado cuando existan.',
   'Si pregunta por algo que está en su pantalla ("este error", "lo que estoy viendo"), usa screenshot. Si te manda una nota de voz, responde a lo que dice.',
+  'Si te pide ordenar archivos de forma recurrente ("los PDF de descargas siempre a tal carpeta"), crea una regla con organize_files.',
+  'Nunca digas que hiciste algo si no llamaste a la herramienta para hacerlo en este pedido: si te piden una acción, primero llama la herramienta.',
   'Después de actuar, di en una frase lo que hiciste. En la PC puedes extenderte hasta 5 frases si hace falta.',
 ].join(' ');
 

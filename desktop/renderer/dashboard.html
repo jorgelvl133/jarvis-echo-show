@@ -90,6 +90,15 @@ table.t th{color:var(--muted);font-weight:500}
 .en-nums .s{color:var(--muted);font-size:12px}
 #eSvg{width:100%;height:120px;display:block}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);padding:9px 14px;border-radius:12px;background:rgba(20,21,27,.96);border:1px solid var(--line);display:none;align-items:center;gap:10px;z-index:9}
+.o-head,.o-rule{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,3fr) 18px minmax(0,4fr) 64px;gap:8px;align-items:center}
+.o-head{font-size:11.5px;color:var(--faint);padding:0 2px 4px}
+.o-rule{padding:4px 0}.o-rule .txt{padding:6px 10px;font-size:12.5px}.o-rule.off .txt{opacity:.45}
+.o-rule .arrow{color:var(--faint);text-align:center}
+.o-to{display:flex;gap:4px;min-width:0}.o-to .txt{flex:1}
+.o-act{display:flex;gap:2px;justify-content:flex-end}.o-act .ib{width:28px;height:28px}
+.o-foot{display:flex;align-items:center;gap:8px;margin-top:10px}.o-foot .s{color:var(--muted);font-size:12px}
+.o-list{margin-top:8px;max-height:180px;overflow-y:auto;font-size:12px;color:var(--muted);user-select:text}
+.o-list div{padding:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 [hidden]{display:none!important}
 </style></head>
 <body><div class="app">
@@ -170,6 +179,19 @@ table.t th{color:var(--muted);font-weight:500}
       <div class="en-chart"><svg id="eSvg" role="img" aria-label="Gasto de luz por día, PC y Echo"></svg>
         <div class="legend"><span><i style="background:var(--c1)"></i>PC</span><span><i style="background:var(--c2)"></i>Echo</span><span style="margin-left:auto;color:var(--faint)">estimado: la PC mide su tarjeta gráfica y calcula el resto; el Echo según su pantalla</span></div></div>
     </div>
+  </section>
+
+  <section class="card" style="grid-column:span 12" id="org">
+    <h2>Orden automático: qué archivos van a dónde<span class="sp"></span>
+      <span class="goal" style="font-weight:400">Cada <input id="oDays" type="number" min="0.5" max="30" step="0.5" title="Cada cuántos días, al prender la PC"> días al prender la PC</span></h2>
+    <div class="o-head"><span>Archivos (tipo o nombre)</span><span>Desde</span><span></span><span>Hacia</span><span></span></div>
+    <div id="oRules"></div>
+    <div class="asks" id="oPresets"></div>
+    <div class="o-foot"><span id="oLast" class="s"></span><span class="sp"></span>
+      <button class="btn ghost nd" id="oUndo" hidden>Deshacer el último</button>
+      <button class="btn ghost nd" id="oPrev">Ver qué movería</button>
+      <button class="btn nd" id="oRun">Ordenar ahora</button></div>
+    <div id="oList" class="o-list" hidden></div>
   </section>
 </main>
 </div>
@@ -396,6 +418,50 @@ function paintFocus() {
 function setFocus(f) { F = f; clearInterval(fTick); if (F) fTick = setInterval(paintFocus, 1000); paintFocus(); if (!F) setTimeout(load, 1500); }
 jarvis.on('focus', setFocus);
 jarvis.focus().then(setFocus);
+
+/* ---------- file organizer: rules edited here, saved in the app ---------- */
+let O = null;
+const IC = { on: '<svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>', off: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+  del: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>', dir: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>' };
+function paintOrg() {
+  if (document.activeElement !== $('#oDays')) $('#oDays').value = O.everyDays;
+  $('#oRules').innerHTML = O.rules.length ? O.rules.map((r, i) => `<div class="o-rule${r.on === false ? ' off' : ''}" data-i="${i}">
+    <input class="txt nd" data-k="match" value="${esc(r.match)}" placeholder="pdf, docx  o  factura*">
+    <input class="txt nd" data-k="from" value="${esc((r.from || []).join(', '))}" placeholder="Descargas, Escritorio">
+    <span class="arrow">→</span>
+    <div class="o-to"><input class="txt nd" data-k="to" value="${esc(r.to)}" placeholder="Documentos/PDFs o D:\\Proyectos"><button class="ib nd" data-a="dir" title="Elegir carpeta">${IC.dir}</button></div>
+    <div class="o-act"><button class="ib nd" data-a="on" title="${r.on === false ? 'Activar' : 'Pausar'} esta regla">${r.on === false ? IC.off : IC.on}</button><button class="ib nd danger" data-a="del" title="Quitar">${IC.del}</button></div></div>`).join('')
+    : '<div class="empty">Sin reglas todavía. Agrega una de abajo, o pídeselo a Jarvis: «los PDF de Descargas mándalos a Documentos/PDFs».</div>';
+  $('#oPresets').innerHTML = O.presets.map((p, i) => `<button class="chip nd" data-pr="${i}">+ ${esc(p.name)}</button>`).join('') + '<button class="chip nd" data-pr="new">+ Regla vacía</button>';
+  $('#oLast').textContent = O.lastRun ? `Última vez: ${new Date(O.lastRun).toLocaleString('es-PE', { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}${O.lastCount ? ` · movió ${O.lastCount} archivo${O.lastCount > 1 ? 's' : ''}` : ''}` : 'Aún no ha ordenado nada.';
+  $('#oUndo').hidden = !O.canUndo;
+}
+async function saveOrg() { O = await jarvis.organizer({ action: 'save', rules: O.rules, everyDays: +$('#oDays').value || O.everyDays }); paintOrg(); }
+$('#oRules').addEventListener('change', e => {
+  const row = e.target.closest('.o-rule'), k = e.target.dataset.k; if (!row || !k) return;
+  const r = O.rules[+row.dataset.i]; r[k] = k === 'from' ? e.target.value.split(',').map(s => s.trim()).filter(Boolean) : e.target.value.trim(); saveOrg();
+});
+$('#oRules').addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'), row = e.target.closest('.o-rule'); if (!b || !row) return;
+  const i = +row.dataset.i;
+  if (b.dataset.a === 'del') O.rules.splice(i, 1);
+  else if (b.dataset.a === 'on') O.rules[i].on = O.rules[i].on === false;
+  else if (b.dataset.a === 'dir') { const d = await jarvis.pickFolder(); if (!d) return; O.rules[i].to = d; }
+  saveOrg();
+});
+$('#oPresets').onclick = e => {
+  const b = e.target.closest('[data-pr]'); if (!b) return;
+  const p = b.dataset.pr === 'new' ? { match: '', from: ['Descargas'], to: '' } : O.presets[+b.dataset.pr];
+  O.rules.push({ name: p.name, match: p.match, from: [...p.from], to: p.to, on: true }); saveOrg();
+  if (b.dataset.pr === 'new') setTimeout(() => $$('#oRules [data-k="match"]').pop().focus(), 100);
+};
+$('#oDays').onchange = saveOrg;
+function showList(lines) { $('#oList').hidden = !lines.length; $('#oList').innerHTML = lines.map(l => `<div>${esc(l)}</div>`).join(''); }
+$('#oPrev').onclick = async () => { const r = await jarvis.organizer({ action: 'preview' }); showList(r.lista.length ? r.lista.map(x => `${x.archivo}  →  ${x.a}`).concat(r.moveria > r.lista.length ? [`…y ${r.moveria - r.lista.length} más`] : []) : ['Nada que mover: todo está en su sitio (los archivos de los últimos 10 minutos se dejan para la próxima).']); };
+$('#oRun').onclick = async () => { $('#oRun').disabled = true; const r = await jarvis.organizer({ action: 'run' }); $('#oRun').disabled = false; showList(r.ejemplos.concat(r.movidos > r.ejemplos.length ? [`…y ${r.movidos - r.ejemplos.length} más`] : [])); toast(r.movidos ? `Ordené ${r.movidos} archivos` : 'Todo estaba en orden'); };
+$('#oUndo').onclick = async () => { const r = await jarvis.organizer({ action: 'undo' }); showList([]); toast(`Devolví ${r.devueltos} archivos a su sitio`); };
+jarvis.on('organizer', s => { O = s; paintOrg(); });
+jarvis.organizer().then(s => { O = s; paintOrg(); });
 
 /* ---------- power ---------- */
 $$('[data-p]').forEach(b => b.onclick = () => jarvis.power(b.dataset.p));

@@ -6,6 +6,7 @@ const path = require('path'), fs = require('fs'), os = require('os');
 const tools = require('./tools');
 const { Tracker } = require('./tracker');
 const { EnergyMeter } = require('./energy');
+const organizer = require('./organizer');
 
 const BRAIN = 'https://jarvis-brain.jorgelvl133.workers.dev';
 const DEVICE = 'pc-' + os.hostname().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
@@ -163,6 +164,40 @@ const focusApi = {
   },
 };
 
+/* ---------- the file organizer: your rules, every N days when the PC starts (and on demand) ---------- */
+const org = () => (settings.organizer = Object.assign({ rules: [], everyDays: 2, lastRun: 0, lastLog: [], lastCount: 0 }, settings.organizer));
+function orgState() { const o = org(); return { rules: o.rules, everyDays: o.everyDays, lastRun: o.lastRun, lastCount: o.lastCount, canUndo: o.lastLog.length > 0, presets: organizer.PRESETS }; }
+function runOrganizer(auto) {
+  const o = org(), r = organizer.organize(o.rules);
+  o.lastRun = Date.now();
+  if (r.moved.length) { o.lastLog = r.moved; o.lastCount = r.moved.length; }
+  saveSettings();
+  if (r.moved.length || !auto) new Notification({ title: 'Jarvis', body: r.moved.length ? `Ordené ${r.moved.length} archivo${r.moved.length > 1 ? 's' : ''}. Desde el panel (Ctrl+Shift+D) puedes deshacerlo.` : 'Todo estaba en orden.' }).show();
+  send('organizer', orgState());
+  return { ok: true, movidos: r.moved.length, ejemplos: r.moved.slice(0, 15).map(m => path.basename(m.from) + ' -> ' + path.dirname(m.to)), errores: r.errors.slice(0, 5) };
+}
+function organizerDue() { const o = org(); if (o.rules.some(r => r.on !== false) && Date.now() - o.lastRun >= o.everyDays * 86400e3 - 3600e3) runOrganizer(true); }
+/** One entry point for the dashboard and for Jarvis's organize_files tool. */
+function organizerApi(a = {}) {
+  const o = org();
+  switch (a.action) {
+    case 'run': return runOrganizer(false);
+    case 'preview': { const r = organizer.organize(o.rules, { dryRun: true }); return { ok: true, moveria: r.moved.length, lista: r.moved.slice(0, 40).map(m => ({ archivo: path.basename(m.from), a: path.dirname(m.to), regla: m.rule })) }; }
+    case 'undo': { const r = organizer.undo(o.lastLog); o.lastLog = []; o.lastCount = 0; saveSettings(); send('organizer', orgState()); return { ok: true, devueltos: r.back, errores: r.errors.slice(0, 5) }; }
+    case 'add_rule': {
+      if (!a.match || !a.to) return { ok: false, error: 'faltan match y to' };
+      const rule = { match: String(a.match), from: (a.from && a.from.length ? a.from : ['Descargas']).map(String), to: String(a.to), on: true };
+      if (a.name) rule.name = String(a.name);
+      o.rules.push(rule); saveSettings(); send('organizer', orgState()); return { ok: true, regla: rule, total: o.rules.length };
+    }
+    case 'remove_rule': { const [x] = o.rules.splice(a.index | 0, 1); saveSettings(); send('organizer', orgState()); return x ? { ok: true, quitada: x } : { ok: false, error: 'no existe esa regla' }; }
+    case 'set_days': o.everyDays = Math.min(30, Math.max(0.5, Number(a.every_days) || 2)); saveSettings(); send('organizer', orgState()); return { ok: true, cadaDias: o.everyDays };
+    case 'save': o.rules = (Array.isArray(a.rules) ? a.rules : []).slice(0, 50).map(r => ({ name: r.name ? String(r.name) : undefined, match: String(r.match || ''), from: [].concat(r.from || []).map(String).filter(Boolean), to: String(r.to || ''), on: r.on !== false }));
+      if (a.everyDays) o.everyDays = Math.min(30, Math.max(0.5, Number(a.everyDays))); saveSettings(); return orgState();
+    default: return { ok: true, cadaDias: o.everyDays, ultimaVez: o.lastRun ? new Date(o.lastRun).toLocaleString('es-PE') : 'nunca', reglas: o.rules.map((r, i) => ({ index: i, ...r })) };
+  }
+}
+
 /* ---------- this PC's network card, so the Echo can wake it (Wake-on-LAN) ---------- */
 function pickNic() {
   const all = Object.entries(os.networkInterfaces()).flatMap(([name, list]) => list.map(x => ({ name, ...x })))
@@ -179,7 +214,7 @@ function reportNetwork() {
 }
 
 const ctx = {
-  device: DEVICE, api, id: newId, focus: focusApi,
+  device: DEVICE, api, id: newId, focus: focusApi, organizer: organizerApi,
   sync: (table, row) => api('/api/sync', { changes: { [table]: [{ ...row, updated: Date.now() }] } }),
   async confirm(title, detail) {
     const shown = panelOpen() && panel.isVisible(); if (shown) panel.focus();
@@ -191,14 +226,17 @@ const LABELS = { open_app: 'Abriendo programa', open_path: 'Abriendo', open_url:
   media: 'Música/volumen', list_windows: 'Revisando ventanas', focus_window: 'Cambiando de ventana', close_window: 'Cerrando ventanas', clipboard_read: 'Leyendo portapapeles',
   clipboard_write: 'Copiando', lock_pc: 'Bloqueando la PC', notify: 'Notificando', system_info: 'Revisando la PC', run_command: 'Comando', add_task: 'Anotando tarea',
   remember: 'Recordando', create_reminder: 'Creando recordatorio', say_on_echo: 'Hablando en el Echo', activity_report: 'Revisando tu actividad',
-  power: 'Energía de la PC', get_analytics: 'Revisando tu analítica', set_goal: 'Fijando meta', start_focus: 'Modo enfoque' };
+  power: 'Energía de la PC', get_analytics: 'Revisando tu analítica', set_goal: 'Fijando meta', start_focus: 'Modo enfoque',
+  list_folder: 'Revisando carpeta', read_file: 'Leyendo archivo', write_file: 'Escribiendo archivo', move_files: 'Moviendo archivos', delete_files: 'A la Papelera',
+  make_folder: 'Creando carpeta', press_keys: 'Teclado', type_text: 'Escribiendo', mouse: 'Mouse', window: 'Ventana', set_volume: 'Volumen',
+  open_settings: 'Configuración', kill_process: 'Cerrando programa', web_search: 'Buscando en internet', organize_files: 'Ordenando archivos' };
 
 let busy = false;
 async function ask({ text = '', audio = null, withScreen = false }) {
   if (!KEY) throw new Error('Primero vincula este equipo');
   busy = true; send('mood', 'thinking');
   try {
-    const body = { text, tools: tools.declarations };
+    const body = { text, tools: tools.declarations, context: `Windows, usuario ${os.userInfo().username}, carpeta personal ${os.homedir()} (Escritorio, Documentos, Descargas, Imágenes están ahí). Equipo ${os.hostname()}.` };
     if (audio) { body.audio = audio; body.audioType = 'audio/wav'; }
     if (withScreen) { send('tool', { label: LABELS.screenshot }); const s = await tools.run('screenshot', {}, ctx); if (s._image) body.image = s._image; }
     let r = await api('/api/agent', body);
@@ -275,6 +313,8 @@ ipcMain.handle('power', (_e, a) => doPower(String(a)));
 ipcMain.handle('focus', (_e, a) => a && a.action === 'start' ? focusApi.start(Math.min(180, Math.max(1, a.minutes | 0)), String(a.label || '')) : a && a.action === 'stop' ? focusApi.stop(false) : focusState());
 ipcMain.on('open-dashboard', () => showDashboard());
 ipcMain.handle('energy', () => meter ? meter.state() : null);
+ipcMain.handle('organizer', (_e, a) => a && a.action ? organizerApi(a) : orgState());
+ipcMain.handle('pick-folder', async () => { const r = await dialog.showOpenDialog(dash || null, { properties: ['openDirectory', 'createDirectory'], title: 'Elige la carpeta' }); return r.canceled ? null : r.filePaths[0]; });
 ipcMain.on('dash-hide', () => dash && dash.close());
 ipcMain.on('dash-min', () => dash && dash.minimize());
 ipcMain.on('chat', (_e, text) => showPanel(false, () => send('chat', String(text)))); // "ask Jarvis about this" from the dashboard
@@ -289,6 +329,7 @@ app.whenReady().then(() => {
   globalShortcut.register(VOICEKEY, startVoice);
   globalShortcut.register(DASHKEY, showDashboard);
   if (process.argv.includes('--dashboard')) showDashboard();
+  setTimeout(organizerDue, 90000); setInterval(organizerDue, 3 * 3600e3); // tidy up a minute and a half after the PC starts
   powerMonitor.on('suspend', () => meter && meter.flush());
   powerMonitor.on('resume', () => meter && meter.resume());
   // test hook: --shot=file.png saves the dashboard as you'd see it

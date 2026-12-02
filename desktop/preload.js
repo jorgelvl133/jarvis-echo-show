@@ -16,9 +16,11 @@ contextBridge.exposeInMainWorld('jarvis', {
   power: a => ipcRenderer.invoke('power', a),
   focus: a => ipcRenderer.invoke('focus', a),
   energy: () => ipcRenderer.invoke('energy'),
+  organizer: a => ipcRenderer.invoke('organizer', a),
+  pickFolder: () => ipcRenderer.invoke('pick-folder'),
   openDashboard: () => ipcRenderer.send('open-dashboard'),
   dashHide: () => ipcRenderer.send('dash-hide'),
   dashMin: () => ipcRenderer.send('dash-min'),
   chat: t => ipcRenderer.send('chat', t),
-  on: (ch, fn) => { const ok = ['mood', 'tool', 'state', 'say', 'focus-input', 'voice-start', 'history-changed', 'power', 'focus', 'data-changed', 'chat']; if (ok.includes(ch)) ipcRenderer.on(ch, (_e, d) => fn(d)); },
+  on: (ch, fn) => { const ok = ['mood', 'tool', 'state', 'say', 'focus-input', 'voice-start', 'history-changed', 'power', 'focus', 'data-changed', 'chat', 'organizer']; if (ok.includes(ch)) ipcRenderer.on(ch, (_e, d) => fn(d)); },
 });

@@ -142,8 +142,9 @@ public class MainActivity extends Activity {
             js("jarvisVoice.partial(" + JSONObject.quote(t) + ")");
         }
         public void onResult(String hyp) {
-            lastPartial = "";
             String t = field(hyp, "text");
+            if (t.isEmpty()) t = lastPartial; // Vosk sometimes ends with an empty final after good partials: keep what it heard
+            lastPartial = "";
             if (t.isEmpty()) return;
             android.util.Log.i("ear", "heard: " + t);
             js("jarvisVoice.result(" + JSONObject.quote(t) + ")");
@@ -200,7 +201,9 @@ public class MainActivity extends Activity {
             google = SpeechRecognizer.createSpeechRecognizer(this);
             google.setRecognitionListener(new android.speech.RecognitionListener() {
                 public void onReadyForSpeech(Bundle b) { gWatch.removeCallbacks(gGiveUp); gWatch.postDelayed(gGiveUp, 15000); js("jarvisVoice.gReady()"); }
-                public void onPartialResults(Bundle b) { js("jarvisVoice.gPartial(" + JSONObject.quote(first(b)) + ")"); }
+                public void onPartialResults(Bundle b) { // still talking: push the give-up watchdog out
+                    gWatch.removeCallbacks(gGiveUp); gWatch.postDelayed(gGiveUp, 8000);
+                    js("jarvisVoice.gPartial(" + JSONObject.quote(first(b)) + ")"); }
                 public void onResults(Bundle b) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google: " + first(b)); resumeMic(); js("jarvisVoice.gResult(" + JSONObject.quote(first(b)) + ")"); }
                 public void onError(int e) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google error " + e); resumeMic(); js("jarvisVoice.gError(" + e + ")"); }
                 public void onBeginningOfSpeech() { }
@@ -216,6 +219,10 @@ public class MainActivity extends Activity {
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-PE")
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // a short pause mid-sentence shouldn't end the command (Google may ignore these hints; harmless if so)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000)
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName()));
     }
 

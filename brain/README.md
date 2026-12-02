@@ -33,7 +33,8 @@ Todas las rutas son `/api/...` y van con `Authorization: Bearer <BRAIN_KEY>` y `
 | `GET /api/health` | ¿Vivo? (sin clave) |
 | `GET /api/sync?since=N` | Cambios desde la versión N (`more: true` → pedir de nuevo desde `v`) |
 | `POST /api/sync` `{changes:{tasks:[...], memories:[...], schedule:[...], settings:[...]}}` | Guardar filas |
-| `POST /api/ask` `{text}` | Pregunta a Jarvis (memoria + conversación compartida) |
+| `POST /api/ask` `{text}` | Pregunta a Jarvis (memoria por significado + conversación compartida) |
+| `POST /api/search` `{q}` | Búsqueda en internet resumida (la herramienta web_search de la PC); no entra a la conversación |
 | `POST /api/log` `{text, reply}` | Lo que un dispositivo respondió solo, para que la conversación sea una |
 | `GET /api/messages?limit=50` | Conversación compartida |
 | `POST /api/say` `{text, to:'echo'}` | Que el Echo diga algo en voz alta |

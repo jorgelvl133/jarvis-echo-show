@@ -34,7 +34,7 @@ ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-
 r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
 ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
 r = await api('/api/stats');
-ok(r.status === 200 && r.j.schema === 4, 'stats + schema', JSON.stringify(r.j));
+ok(r.status === 200 && r.j.schema === 5, 'stats + schema', JSON.stringify(r.j));
 const ws = await socket('pc-test');
 ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
 let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
@@ -173,6 +173,23 @@ if (!LIGHT) {
   let learned = false;
   for (let i = 0; i < 20 && !learned; i++) { await wait(500); learned = (await api('/api/sync?since=' + v0)).j.changes.memories.some(m => String(m.source).startsWith('auto:') && m.text.includes(pet)); }
   ok(learned, 'learns facts on its own');
+
+  // memory by meaning: no shared words between the question and the fact, and enough other memories that words alone can't pick it
+  const noise = ['Trabaja en un proyecto de vivienda en Surco', 'Su hermana vive en Arequipa', 'Usa AutoCAD 2026 y Revit', 'Tiene una impresora 3D Bambu Lab',
+    'Prefiere reuniones por la mañana', 'Estudia arquitectura y urbanismo', 'Su color favorito es el azul', 'Juega fútbol los sábados', 'Tiene un Echo Show en su cuarto',
+    'Escucha música electrónica para concentrarse', 'Su laptop es una Lenovo', 'Corre en el malecón de Miraflores', 'Su cumpleaños es en marzo', 'Ve series de ciencia ficción',
+    'Aprende inglés en las noches', 'Su mejor amigo se llama Diego', 'Le molesta el ruido del tráfico', 'Usa Notion para sus notas', 'Viaja a Cusco en julio', 'Duerme a medianoche'];
+  const memRows = [...noise, 'Su plato preferido es el ceviche de conchas negras'].map(t => ({ id: uid('memtest'), text: t, kind: 'fact', importance: 0.5, created: Date.now(), updated: Date.now() }));
+  await api('/api/sync', { method: 'POST', body: { changes: { memories: memRows } } });
+  await api('/api/ask', { method: 'POST', device: 'pc-test', body: { text: 'Responde solo: ok' } }); // computes the new memories' vectors after answering
+  await wait(6000);
+  r = await api('/api/ask', { method: 'POST', device: 'pc-test', body: { text: '¿Qué comida me encanta?' } });
+  ok(/ceviche|conchas/i.test(r.j.reply || ''), 'recalls a memory by meaning', r.j.reply);
+  await api('/api/sync', { method: 'POST', body: { changes: { memories: memRows.map(m => ({ id: m.id, deleted: true, updated: Date.now() })) } } });
+
+  r = await api('/api/search', { method: 'POST', body: { q: '¿En qué año se fundó Lima?' } });
+  ok(r.status === 200 && /1535/.test(r.j.resumen || ''), 'web search summary', JSON.stringify(r.j).slice(0, 300));
+  ok((await api('/api/search', { method: 'POST', body: {} })).status === 400, 'search without q -> 400');
 }
 
 // --- ask: real Gemini call that must use the memory
