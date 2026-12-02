@@ -56,6 +56,21 @@ const MIGRATIONS = [
     `CREATE INDEX activity_start ON activity(start)`,
     `CREATE INDEX activity_project ON activity(project, start)`,
   ],
+  [ // 3: focus sessions (the PC's focus timer), for the dashboard and "¿cuántas sesiones de enfoque hice?"
+    `CREATE TABLE focus (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, label TEXT, project TEXT, start INTEGER NOT NULL, end INTEGER NOT NULL,
+       planned INTEGER, completed INTEGER NOT NULL DEFAULT 0)`,
+    `CREATE INDEX focus_start ON focus(start)`,
+  ],
+];
+// deeper thinking (analysis, plans, images, voice) at low thinking effort: ~5 s. Measured Dec 2026: 3.5-flash ~30 s, flash-latest often 503.
+const MODELS_SMART = ['gemini-3-flash-preview', 'gemini-flash-lite-latest'];
+const THINK_LOW = new Set(['gemini-3-flash-preview']);
+// what kind of time each app / window is (title beats app: YouTube in Chrome is leisure). User overrides: setting "categories".
+const CATEGORIES = [
+  ['ocio', /youtube|netflix|twitch|tiktok|instagram|facebook|prime video|disney|steam|epic games|riot|valorant|league of|minecraft|roblox|\bgame\b|juego/i],
+  ['comunicación', /whatsapp|gmail|outlook|correo|teams|zoom|meet\b|telegram|slack|discord/i],
+  ['trabajo', /autocad|revit|sketchup|lumion|enscape|twinmotion|rhino|archicad|3ds max|blender|word|excel|powerpoint|acrobat|\.pdf|\.docx?|vs code|visual studio|terminal|powershell|consola|claude|chatgpt|gemini|notion|obsidian|photoshop|illustrator|indesign|cura|prusaslicer|bambu|orcaslicer|tesis|\.dwg|\.rvt|\.skp/i],
+  ['navegación', /chrome|edge|firefox|brave|opera|explorador/i],
 ];
 const AGENT_STEPS = 8;      // tool calls per question, at most
 const SESSION_MS = 5 * 60000; // an agent conversation waiting for a device's tool results expires after this
@@ -71,6 +86,10 @@ const json = (body, status = 200) =>
 const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const STOP = new Set(('el la los las un una unos unas de del en mi mis tu tus que y o a al se es son esta estan donde como cuando ' +
   'por para con sin sobre muy mas pero ya lo le les me te nos fue ser tiene tengo hay eso esto esa este').split(' '));
+// questions worth the slower, deeper model: analysis, plans, advice, writing, long asks
+const smart = t => t.length > 220 || /analiz|planif|plan de|estrateg|compar|por qu[eé]|expl[ií]ca|resum|eficien|productiv|consej|recomiend|redact|escr[ií]be|c[oó]digo|calcul|organiza|prioriz|mejorar/i.test(t);
+// names and numbers in a sentence (capitalized words after the first, digits), folded like words()
+const names_ = s => String(s).split(/\s+/).slice(1).filter(x => /^[A-ZÁÉÍÓÚÑ]|\d/.test(x)).flatMap(words);
 const words = s => fold(s).replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !STOP.has(w));
 
 // Constant-time comparison so the key can't be guessed byte by byte from response times.
@@ -143,6 +162,11 @@ export class Brain extends DurableObject {
         case '/api/messages': return json({ messages: this.recent(Math.min(200, Number(url.searchParams.get('limit') || 50))) });
         case '/api/say': return json(this.say(body, device));
         case '/api/pc-ask': return json(this.pcAsk(body, device));
+        case '/api/pc-power': return json(this.pcPower(body, device));
+        case '/api/wake-pc': return json(this.wakePc(device));
+        case '/api/analytics': return json(this.analytics(Number(url.searchParams.get('days') || 7)));
+        case '/api/insights': return json(await this.insights(url.searchParams.get('fresh') === '1'));
+        case '/api/focus': return json(this.addFocus(body, device));
         case '/api/pair/new': return json(this.pairNew());
         case '/api/pair/claim': return json(...this.pairClaim(body));
         case '/api/stats': return json(this.stats());
@@ -251,6 +275,141 @@ export class Brain extends DurableObject {
     return { ok: true, pcOnline: pcs.length > 0 };
   }
 
+  later(p) { this.ctx.waitUntil(p.catch(e => console.error('later', e && e.message))); }
+
+  socketsWhere(pred) { return this.ctx.getWebSockets().filter(ws => this.ctx.getTags(ws).some(pred)); }
+
+  /** Shut down / restart / sleep / lock the PC from anywhere: the PC app does it (with a short countdown you can cancel). */
+  pcPower(body, device) {
+    const action = String(body.action || '');
+    if (!['shutdown', 'restart', 'sleep', 'lock', 'cancel'].includes(action)) throw Object.assign(new Error('action: shutdown|restart|sleep|lock|cancel'), { status: 400 });
+    const pcs = this.socketsWhere(t => t.startsWith('pc-'));
+    for (const ws of pcs) { try { ws.send(JSON.stringify({ type: 'pc-power', action, from: device })); } catch { /* gone */ } }
+    return { ok: true, pcOnline: pcs.length > 0 };
+  }
+
+  /** Turn the PC on: the Echo (same home network) sends it a Wake-on-LAN packet. The PC app keeps setting "pc" (MAC, IP) up to date. */
+  wakePc(device) {
+    const pc = this.settingsMap().pc;
+    if (!pc || !pc.mac) throw Object.assign(new Error('la PC todavía no registró su tarjeta de red'), { status: 409 });
+    const echos = this.socketsWhere(t => t.startsWith('echo'));
+    for (const ws of echos) { try { ws.send(JSON.stringify({ type: 'wake-pc', mac: pc.mac, broadcast: pc.broadcast || '255.255.255.255', ip: pc.ip || null, from: device })); } catch { /* gone */ } }
+    const pcOnline = this.socketsWhere(t => t.startsWith('pc-')).length > 0;
+    return { ok: true, echoOnline: echos.length > 0, pcOnline };
+  }
+
+  addFocus(body, device) {
+    const start = Math.floor(Number(body.start)), end = Math.floor(Number(body.end));
+    if (!(start > 0 && end >= start)) throw Object.assign(new Error('start/end required'), { status: 400 });
+    this.sql.exec(`INSERT INTO focus (device, label, project, start, end, planned, completed) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      device, body.label ? String(body.label).slice(0, 120) : null, body.project ? String(body.project).slice(0, 200) : null, start, end,
+      Number(body.planned) || null, body.completed ? 1 : 0);
+    this.broadcast({ type: 'analytics', from: device });
+    return { ok: true };
+  }
+
+  /* ---------------- analytics: where your time goes ---------------- */
+
+  category(app, title, overrides) {
+    const s = `${app} ${title || ''}`;
+    for (const [re, cat] of overrides) if (re.test(s)) return cat;
+    for (const [cat, re] of CATEGORIES) if (re.test(s)) return cat;
+    return 'otros';
+  }
+
+  /** Days, apps, projects, categories, efficiency, focus blocks, streak, best hours, goals: everything the dashboard shows. */
+  analytics(days) {
+    days = Math.min(90, Math.max(1, days | 0));
+    const s = this.settingsMap(), tz = s.tz || TZ_DEFAULT, now = Date.now(), today0 = startOfDay(tz), from = today0 - (days - 1) * 86400e3;
+    const overrides = Object.entries(s.categories || {}).map(([k, cat]) => { try { return [new RegExp(k, 'i'), cat]; } catch { return null; } }).filter(Boolean);
+    const rows = this.sql.exec(`SELECT app, title, project, start, end, secs FROM activity WHERE start >= ? ORDER BY start`, from - 86400e3 * 30).toArray(); // 30 days more, for the streak
+    const dayOf = t => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(t);
+    const hourOf = t => Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', hour12: false }).format(t)) % 24;
+    const dayMap = {}, apps = {}, projects = {}, hours = Array(24).fill(0), todayCat = {};
+    let workBlocks = [], cur = null;
+    const today = dayOf(now);
+    for (const r of rows) {
+      const cat = this.category(r.app, r.title, overrides), d = dayOf(r.start);
+      const day = dayMap[d] ||= { date: d, total: 0, trabajo: 0, ocio: 0, 'comunicación': 0, 'navegación': 0, otros: 0 };
+      day.total += r.secs; day[cat] += r.secs;
+      if (r.start < from) continue; // the extra month only counts for the streak
+      (apps[r.app] ||= { app: r.app, secs: 0, cat }).secs += r.secs;
+      if (r.project) { const p = projects[r.project] ||= { project: r.project, app: r.app, secs: 0, last: 0, days: new Set() }; p.secs += r.secs; p.last = Math.max(p.last, r.end); p.days.add(d); }
+      if (cat === 'trabajo') hours[hourOf(r.start)] += r.secs;
+      if (d === today) {
+        todayCat[cat] = (todayCat[cat] || 0) + r.secs;
+        // focus blocks: work stretches joined across gaps under 3 minutes, 25 minutes or more
+        if (cat === 'trabajo') { if (cur && r.start - cur.end < 180e3) cur.end = Math.max(cur.end, r.end); else { if (cur) workBlocks.push(cur); cur = { start: r.start, end: r.end }; } }
+      }
+    }
+    if (cur) workBlocks.push(cur);
+    const blocks = workBlocks.filter(b => b.end - b.start >= 25 * 60e3);
+    const list = Object.values(dayMap).sort((a, b) => a.date < b.date ? -1 : 1);
+    let streak = 0;
+    for (let i = 0; i < 120; i++) { const d = dayOf(today0 - i * 86400e3), x = dayMap[d]; if (x && x.trabajo >= 3600) streak++; else if (i > 0) break; }
+    const t = list.find(x => x.date === today) || { total: 0, trabajo: 0 };
+    const eff = x => x.total ? Math.round(x.trabajo / x.total * 100) : 0;
+    const goals = s.goals || {};
+    const focus = this.sql.exec(`SELECT label, project, start, end, planned, completed FROM focus WHERE start >= ? ORDER BY start DESC LIMIT 50`, from).toArray();
+    const tasks = this.sql.exec(`SELECT count(*) AS open FROM tasks WHERE deleted = 0 AND done = 0`).one().open;
+    const openTasks = this.sql.exec(`SELECT id, text, done, due, list, created, data FROM tasks WHERE deleted = 0 AND done = 0 ORDER BY coalesce(due, 9e15), created DESC LIMIT 40`).toArray().map(r => this.decode('tasks', r));
+    const doneToday = this.sql.exec(`SELECT count(*) AS n FROM tasks WHERE deleted = 0 AND done = 1 AND updated >= ?`, today0).one().n;
+    return {
+      tz, days, from, today: {
+        date: today, total: t.total, work: t.trabajo, efficiency: eff(t), categories: todayCat,
+        focusBlocks: blocks.length, longestFocus: blocks.reduce((m, b) => Math.max(m, Math.round((b.end - b.start) / 1000)), 0),
+        focusSessions: focus.filter(f => f.start >= today0).length, tasksDone: doneToday, tasksOpen: tasks,
+        goalWork: goals.dailyWorkHours ? Math.min(100, Math.round(t.trabajo / (goals.dailyWorkHours * 3600) * 100)) : null,
+      },
+      daily: list.filter(x => x.date >= dayOf(from)).map(x => ({ ...x, efficiency: eff(x) })),
+      apps: Object.values(apps).sort((a, b) => b.secs - a.secs).slice(0, 12),
+      projects: Object.values(projects).sort((a, b) => b.secs - a.secs).slice(0, 12).map(p => ({ ...p, days: p.days.size,
+        goal: goals.projects && goals.projects[p.project] ? goals.projects[p.project] * 3600 : null })),
+      hours, bestHour: hours.indexOf(Math.max(...hours)), streak, focus: focus.slice(0, 20), goals, openTasks,
+      weekEfficiency: eff(list.filter(x => x.date >= dayOf(today0 - 6 * 86400e3)).reduce((a, x) => ({ total: a.total + x.total, trabajo: a.trabajo + x.trabajo }), { total: 0, trabajo: 0 })),
+    };
+  }
+
+  /** 3-5 short, concrete observations about your week, by Jarvis (cached 30 minutes). */
+  async insights(fresh) {
+    const cached = JSON.parse(this.getMeta('insights') || 'null');
+    if (!fresh && cached && Date.now() - cached.at < 30 * 60000) return cached;
+    const a = this.analytics(7), h = x => Math.round(x / 360) / 10;
+    const facts = {
+      hoy: { horas_trabajo: h(a.today.work), horas_total: h(a.today.total), eficiencia: a.today.efficiency, bloques_enfoque: a.today.focusBlocks, tareas_hechas: a.today.tasksDone, tareas_pendientes: a.today.tasksOpen },
+      semana: a.daily.map(d => ({ dia: d.date, trabajo_h: h(d.trabajo), ocio_h: h(d.ocio), eficiencia: d.efficiency })),
+      proyectos: a.projects.slice(0, 6).map(p => ({ nombre: p.project, horas: h(p.secs), dias: p.days, meta_h: p.goal ? h(p.goal) : null })),
+      apps: a.apps.slice(0, 6).map(x => ({ app: x.app, horas: h(x.secs), tipo: x.cat })), mejor_hora: a.bestHour, racha_dias: a.streak, metas: a.goals,
+    };
+    const out = await this.gemini('Eres Jarvis, su asistente. Con estos datos de uso de su PC, escribe de 3 a 5 observaciones cortas, concretas y útiles en español (cada una un elemento de lines, sin numerar ni markdown), hablándole de tú: patrones, logros, riesgos y una sugerencia accionable. Usa números. Si hay pocos datos, dilo.',
+      [{ role: 'user', parts: [{ text: JSON.stringify(facts) }] }], [], MODELS_SMART,
+      { responseMimeType: 'application/json', responseSchema: { type: 'object', properties: { lines: { type: 'array', items: { type: 'string' } } }, required: ['lines'] } });
+    let lines; try { lines = JSON.parse(out.text).lines || []; } catch { lines = [out.text]; }
+    const res = { at: Date.now(), lines: lines.map(s => String(s).replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean).slice(0, 5) };
+    this.setMeta('insights', JSON.stringify(res));
+    return res;
+  }
+
+  /* ---------------- learning: Jarvis remembers what matters without being told ---------------- */
+
+  async learn(text, reply, device) {
+    if (!text || text.length < 14 || /^[🎤🖼]/.test(text)) return;
+    const out = await this.gemini('Del mensaje del usuario, extrae datos DURADEROS sobre él que convenga recordar (gustos, datos personales no sensibles, proyectos, metas, personas, rutinas, decisiones). Nada de contraseñas, claves, números de tarjeta ni datos de salud. Nada que sea pasajero (lo que hace en este momento, el clima). Si no hay nada, devuelve facts vacío. Escríbelos en tercera persona, cortos.',
+      [{ role: 'user', parts: [{ text: `Usuario: ${text}\nJarvis: ${reply}` }] }], [], MODELS, { responseMimeType: 'application/json', responseSchema: { type: 'object', properties: { facts: { type: 'array', items: { type: 'string' } } }, required: ['facts'] } });
+    let facts = []; try { facts = JSON.parse(out.text).facts || []; } catch { return; }
+    const known = this.sql.exec(`SELECT text FROM memories WHERE deleted = 0 ORDER BY updated DESC LIMIT 1500`).toArray().map(r => new Set(words(r.text)));
+    const added = [];
+    for (const f of facts.slice(0, 3)) {
+      const w = new Set(words(f)); if (w.size < 2) continue;
+      // already knows it: mostly the same words AND every name/number in it ("Lucía" vs "Pedro" is a new fact)
+      const names = names_(f);
+      if (known.some(k => [...w].filter(x => k.has(x)).length / w.size > .6 && names.every(n => k.has(n)))) continue;
+      const row = this.upsert('memories', { id: 'auto-' + crypto.randomUUID(), text: String(f).slice(0, 300), kind: 'fact', importance: .5, source: 'auto:' + device, created: Date.now(), updated: Date.now() });
+      if (row) { added.push(row); known.push(w); }
+    }
+    if (added.length) this.broadcast({ type: 'changes', v: this.version(), changes: { memories: added }, from: 'brain' });
+  }
+
   /* ---------------- conversation ---------------- */
 
   addMessage(role, text, device, brain) {
@@ -307,6 +466,7 @@ export class Brain extends DurableObject {
       tasks.length ? `Sus pendientes: ${tasks.join('; ')}.` : '',
       soon.length ? `Próximo en su agenda: ${soon.join('; ')}.` : '',
       this.activityLine(tz),
+      this.statsLine(),
       typeof s.persona === 'string' ? s.persona : '',
       extra,
     ].filter(Boolean).join('\n');
@@ -321,10 +481,11 @@ export class Brain extends DurableObject {
   async ask(body, device) {
     const text = String(body.text || '').trim().slice(0, 2000);
     if (!text) throw Object.assign(new Error('text required'), { status: 400 });
-    const answer = await this.gemini(this.systemPrompt(text, device), [...this.history(), { role: 'user', parts: [{ text }] }]);
+    const answer = await this.gemini(this.systemPrompt(text, device), [...this.history(), { role: 'user', parts: [{ text }] }], [], smart(text) ? MODELS_SMART : MODELS);
     this.addMessage('user', text, device);
     this.addMessage('jarvis', answer.text, device, answer.model);
     this.broadcast({ type: 'messages', from: device });
+    this.later(this.learn(text, answer.text, device));
     return { reply: answer.text, brain: 'gemini', model: answer.model, web: answer.web, chips: answer.chips };
   }
 
@@ -356,12 +517,13 @@ export class Brain extends DurableObject {
       if (!parts.length) throw Object.assign(new Error('text, image or audio required'), { status: 400 });
       const tools = Array.isArray(body.tools) ? body.tools.slice(0, 40) : [];
       s = { id: crypto.randomUUID(), text: text || (body.audio ? '🎤 (mensaje de voz)' : '🖼️ (imagen)'), tools, steps: 0,
+            models: body.image || body.audio || smart(text) ? MODELS_SMART : MODELS,
             sys: this.systemPrompt(text, device, AGENT_RULES), contents: [...this.history(), { role: 'user', parts }] };
       this.sessions.set(s.id, s);
     }
     s.at = now;
     if (++s.steps > AGENT_STEPS) { this.sessions.delete(s.id); return this.finish(s, device, { text: 'Me enredé con tantos pasos. Pídemelo de otra forma, más concreto.', model: 'local' }); }
-    const out = await this.gemini(s.sys, s.contents, s.tools);
+    const out = await this.gemini(s.sys, s.contents, s.tools, s.models);
     if (out.calls.length) { s.contents.push(out.content); return { session: s.id, calls: out.calls }; }
     this.sessions.delete(s.id);
     return this.finish(s, device, out);
@@ -371,6 +533,7 @@ export class Brain extends DurableObject {
     this.addMessage('user', s.text, device);
     this.addMessage('jarvis', out.text, device, out.model);
     this.broadcast({ type: 'messages', from: device });
+    this.later(this.learn(s.text, out.text, device));
     return { reply: out.text, model: out.model, steps: s.steps };
   }
 
@@ -402,6 +565,21 @@ export class Brain extends DurableObject {
     return { from, to, total: span.total || 0, first: span.first, last: span.last, apps, projects, now };
   }
 
+  /** One line of analytics for the model: efficiency, streak, goals, focus (cached a minute: it runs on every question). */
+  statsLine() {
+    if (this._stats && Date.now() - this._stats.at < 60000) return this._stats.line;
+    let line = '';
+    try {
+      const a = this.analytics(7), h = x => (x / 3600).toFixed(1);
+      line = `Su productividad: hoy ${h(a.today.work)} h de trabajo de ${h(a.today.total)} h en la PC (eficiencia ${a.today.efficiency}%, semana ${a.weekEfficiency}%), ` +
+        `${a.today.focusBlocks} bloques de enfoque, racha de ${a.streak} días con 1 h o más de trabajo, mejor hora ${a.bestHour}:00` +
+        (a.goals.dailyWorkHours ? `, meta diaria ${a.goals.dailyWorkHours} h (${a.today.goalWork}%)` : '') + '. Úsalo si pregunta por su tiempo, progreso o eficiencia.';
+      if (!a.today.total && !a.daily.length) line = '';
+    } catch (e) { console.error('stats', e.message); }
+    this._stats = { at: Date.now(), line };
+    return line;
+  }
+
   activityLine(tz) {
     const a = this.activitySummary(startOfDay(tz), Date.now());
     const parts = [];
@@ -414,14 +592,15 @@ export class Brain extends DurableObject {
 
   /** Google's Gemini. With `tools` (function declarations) it may ask for tool calls instead of answering. Search
    *  grounding needs billing on the key: on "no quota" it answers without search for a day. */
-  async gemini(sys, contents, tools = []) {
+  async gemini(sys, contents, tools = [], models = MODELS, gen = null) {
     if (!this.env.GEMINI_KEY) throw Object.assign(new Error('GEMINI_KEY secret missing'), { status: 503 });
-    let search = !tools.length && !(Number(this.getMeta('noSearchUntil') || 0) > Date.now()), lastErr = 'no model answered';
-    for (const model of MODELS) {
+    let search = !tools.length && !gen && !(Number(this.getMeta('noSearchUntil') || 0) > Date.now()), lastErr = 'no model answered';
+    for (const model of models) {
       for (const useSearch of search ? [true, false] : [false]) {
-        const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 25000);
+        const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), model !== models[models.length - 1] && THINK_LOW.has(model) ? 12000 : 25000); // a slow smart model falls back to the fast one
         try {
           const req = { systemInstruction: { parts: [{ text: sys }] }, contents };
+          if (gen || THINK_LOW.has(model)) req.generationConfig = { ...gen, ...(THINK_LOW.has(model) && { thinkingConfig: { thinkingLevel: 'low' } }) };
           if (tools.length) req.tools = [{ functionDeclarations: tools }];
           else if (useSearch) req.tools = [{ google_search: {} }];
           const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {

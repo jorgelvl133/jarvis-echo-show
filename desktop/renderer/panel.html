@@ -50,6 +50,7 @@ textarea:focus{border-color:rgba(94,231,255,.5)}
   <canvas id="mini" width="92" height="60"></canvas>
   <div><b>Jarvis</b><small><span class="dot" id="dot"></span><span id="status">Conectando…</span></small></div>
   <div class="sp"></div>
+  <button class="ib" id="dashBtn" title="Panel: tiempo, tareas y enfoque (Ctrl+Shift+D)"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></button>
   <button class="ib" id="eyeBtn" title="Enviar mi pantalla con el próximo mensaje"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
   <button class="ib" id="voiceBtn" title="Leer respuestas en voz alta"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg></button>
   <button class="ib" id="hideBtn" title="Ocultar (Ctrl+Shift+Espacio)"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -77,7 +78,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const mini = Eyes($('#mini'), { frame: false });
 let withScreen = false, speakAll = localStorage.speakAll === '1', st = {};
-const SUGGEST = ['¿Qué hice hoy?', 'Mira mi pantalla y dime qué ves', 'Busca mi último plano de AutoCAD', '¿Cuánto llevo en este proyecto?', 'Pon música', 'Recuérdame en 30 minutos tomar agua'];
+const SUGGEST = ['¿Qué tan productivo fui hoy?', 'Enfoque de 50 min en la tesis', '¿Qué hice hoy?', 'Mira mi pantalla y dime qué ves', 'Busca mi último plano de AutoCAD', '¿Cuánto llevo en este proyecto?', 'Pon música', 'Recuérdame en 30 minutos tomar agua'];
 $('#chips').innerHTML = SUGGEST.map(s => `<button class="chip">${esc(s)}</button>`).join('');
 $('#chips').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; if (/pantalla/.test(b.textContent)) withScreen = true; send(b.textContent); };
 
@@ -129,6 +130,9 @@ $('#msg').addEventListener('input', autosize);
 $('#msg').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send($('#msg').value); } if (e.key === 'Escape') jarvis.hidePanel(); });
 $('#send').onclick = () => send($('#msg').value);
 $('#hideBtn').onclick = () => jarvis.hidePanel();
+$('#dashBtn').onclick = () => jarvis.openDashboard();
+jarvis.on('chat', t => send(t));
+jarvis.on('power', p => { const d = add('tool', '⏻ ' + esc(p.word)); if (p.pending) { const b = document.createElement('button'); b.className = 'chip'; b.style.marginLeft = '8px'; b.textContent = 'Cancelar'; b.onclick = () => jarvis.power('cancel'); d.appendChild(b); } });
 $('#eyeBtn').onclick = () => { withScreen = !withScreen; $('#eyeBtn').classList.toggle('on', withScreen); $('#msg').focus(); };
 $('#voiceBtn').onclick = () => { speakAll = !speakAll; localStorage.speakAll = speakAll ? '1' : '0'; $('#voiceBtn').classList.toggle('on', speakAll); };
 $('#voiceBtn').classList.toggle('on', speakAll);

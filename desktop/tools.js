@@ -195,10 +195,58 @@ const TOOLS = {
   },
 };
 
+/** Power. Shutdown/restart go through Windows' own 30 s countdown (shutdown /a, or "cancel", stops it). */
+async function power(action, delay = 30) {
+  const msg = 'Jarvis: ' + (action === 'restart' ? 'reiniciando' : 'apagando') + ' la PC. Di "cancela" o abre Jarvis para detenerlo.';
+  if (action === 'shutdown' || action === 'restart') {
+    const r = await new Promise(res => execFile('shutdown.exe', [action === 'restart' ? '/r' : '/s', '/t', String(delay), '/c', msg], { windowsHide: true }, e => res(!e)));
+    return { ok: r, inSeconds: delay, cancel: 'power cancel' };
+  }
+  if (action === 'cancel') return { ok: await new Promise(res => execFile('shutdown.exe', ['/a'], { windowsHide: true }, e => res(!e))) };
+  if (action === 'lock') { execFile('rundll32.exe', ['user32.dll,LockWorkStation']); return { ok: true }; }
+  if (action === 'sleep') { // after a moment, so the answer gets out first
+    setTimeout(() => ps('Add-Type -AssemblyName System.Windows.Forms;[System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend,$false,$false)'), 4000);
+    return { ok: true, inSeconds: 4 };
+  }
+  return { error: 'acción desconocida' };
+}
+TOOLS.power = {
+  description: 'Apaga (shutdown), reinicia (restart), suspende (sleep) o bloquea (lock) la PC, o cancela (cancel) un apagado pendiente. Apagar y reiniciar esperan 30 s y se pueden cancelar.',
+  parameters: { type: 'object', properties: { action: { type: 'string', enum: ['shutdown', 'restart', 'sleep', 'lock', 'cancel'] } }, required: ['action'] },
+  run: ({ action }) => power(action),
+};
+TOOLS.get_analytics = {
+  description: 'Su analítica de productividad: horas de trabajo/ocio por día, eficiencia (% del tiempo en trabajo), bloques de enfoque, racha, mejor hora, apps y proyectos con metas, tareas. days: 1 a 30.',
+  parameters: { type: 'object', properties: { days: { type: 'integer' } } },
+  async run({ days = 7 }, ctx) {
+    const a = await ctx.api('/api/analytics?days=' + Math.min(30, Math.max(1, days | 0 || 7))), h = x => Math.round(x / 360) / 10;
+    return { hoy: { ...a.today, total_h: h(a.today.total), work_h: h(a.today.work) }, semana_eficiencia: a.weekEfficiency, racha_dias: a.streak, mejor_hora: a.bestHour,
+      dias: a.daily.map(d => ({ fecha: d.date, trabajo_h: h(d.trabajo), ocio_h: h(d.ocio), comunicacion_h: h(d['comunicación']), eficiencia: d.efficiency })),
+      apps: a.apps.slice(0, 8).map(x => ({ app: x.app, h: h(x.secs), tipo: x.cat })), proyectos: a.projects.slice(0, 8).map(p => ({ proyecto: p.project, h: h(p.secs), meta_h: p.goal ? h(p.goal) : null })),
+      metas: a.goals, enfoque_reciente: a.focus.slice(0, 5), tareas_abiertas: a.openTasks.slice(0, 10).map(t => t.text) };
+  },
+};
+TOOLS.set_goal = {
+  description: 'Fija una meta: horas de trabajo al día (daily_work_hours) y/o horas totales para un proyecto (project + project_hours). Usa el nombre del proyecto tal como sale en la analítica.',
+  parameters: { type: 'object', properties: { daily_work_hours: { type: 'number' }, project: { type: 'string' }, project_hours: { type: 'number' } } },
+  async run(a, ctx) {
+    const goals = (await ctx.api('/api/analytics?days=1')).goals || {};
+    if (a.daily_work_hours > 0) goals.dailyWorkHours = Math.min(16, a.daily_work_hours);
+    if (a.project && a.project_hours > 0) (goals.projects = goals.projects || {})[a.project] = a.project_hours;
+    await ctx.sync('settings', { id: 'goals', value: goals });
+    return { ok: true, goals };
+  },
+};
+TOOLS.start_focus = {
+  description: 'Inicia un bloque de enfoque (pomodoro) en la PC: minutes (por defecto 25) y label (en qué). Al terminar, avisa y lo registra en su analítica. action stop lo detiene.',
+  parameters: { type: 'object', properties: { minutes: { type: 'integer' }, label: { type: 'string' }, action: { type: 'string', enum: ['start', 'stop'] } } },
+  run: (a, ctx) => a.action === 'stop' ? ctx.focus.stop() : ctx.focus.start(Math.min(180, Math.max(1, a.minutes | 0 || 25)), a.label || ''),
+};
+
 const declarations = Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description, parameters: t.parameters }));
 async function run(name, args, ctx) {
   const t = TOOLS[name];
   if (!t) return { ok: false, error: 'herramienta desconocida: ' + name };
   try { return await t.run(args || {}, ctx); } catch (e) { return { ok: false, error: e.message || String(e) }; }
 }
-module.exports = { declarations, run, ps };
+module.exports = { declarations, run, ps, power };

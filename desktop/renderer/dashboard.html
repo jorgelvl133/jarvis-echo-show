@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:">
+<title>Jarvis · Panel</title>
+<style>
+:root{--text:#f3f4f7;--muted:rgba(243,244,247,.58);--faint:rgba(243,244,247,.32);--line:rgba(255,255,255,.11);--accent:#5ee7ff;--warn:#ff6b35;--ok:#0ca30c;
+  --c1:#3987e5;--c2:#d95926;--c3:#199e70;--c4:#c98500;--c5:#d55181;--surface:#15161b;
+  --sheen:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.025) 45%,rgba(255,255,255,.04));--rim:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(255,255,255,.04)}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;color:var(--text);font:13.5px/1.45 "Segoe UI Variable","Segoe UI",Inter,system-ui,sans-serif;background:rgba(10,11,15,.62);overflow:hidden;user-select:none}
+button,input{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer}
+.app{height:100%;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px;overflow:hidden;
+  background:radial-gradient(70% 45% at 100% 110%,rgba(94,231,255,.10),transparent 70%),radial-gradient(50% 35% at 0% -10%,rgba(255,255,255,.06),transparent 70%)}
+header{display:flex;align-items:center;gap:12px;padding:10px 10px 8px 16px;-webkit-app-region:drag}
+header canvas{width:54px;height:36px}
+h1{font-size:17px;font-weight:650}
+header small{display:block;color:var(--muted);font-size:12px}
+.sp{flex:1}
+.nd{-webkit-app-region:no-drag}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{padding:5px 11px;color:var(--muted);font-size:12.5px}.seg button.on{background:rgba(255,255,255,.1);color:var(--text)}
+.ib{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:var(--muted);transition:background .2s,color .2s}
+.ib:hover{background:rgba(255,255,255,.08);color:var(--text)}.ib.danger:hover{background:rgba(255,80,60,.22);color:#fff}
+.ib svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.div{width:1px;height:20px;background:var(--line);margin:0 4px}
+main{flex:1;overflow-y:auto;padding:4px 16px 16px;display:grid;grid-template-columns:repeat(12,1fr);gap:12px;align-content:start}
+main::-webkit-scrollbar{width:8px}main::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:4px}
+.card{background:var(--sheen),rgba(255,255,255,.035);border:1px solid var(--line);border-radius:14px;box-shadow:var(--rim);padding:14px 16px;min-width:0}
+.card h2{font-size:12.5px;font-weight:600;color:var(--muted);letter-spacing:.02em;display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.card h2 .sp{flex:1}
+.link{font-size:12px;color:var(--accent);font-weight:500}.link:hover{text-decoration:underline}
+.kpi{grid-column:span 12;display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+.tile .v{font-size:26px;font-weight:650;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.tile .v small{font-size:13px;font-weight:500;color:var(--muted);margin-left:3px}
+.tile .s{color:var(--muted);font-size:12px;margin-top:2px;min-height:18px}
+.bar{height:6px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;border-radius:3px;background:var(--c1)}
+.goal{display:inline-flex;align-items:center;gap:4px}
+.goal input{width:46px;padding:1px 4px;border-radius:6px;background:rgba(0,0,0,.35);border:1px solid var(--line);font-size:12px;text-align:center}
+.span8{grid-column:span 8}.span4{grid-column:span 4}.span5{grid-column:span 5}.span7{grid-column:span 7}.span6{grid-column:span 6}
+#days svg{width:100%;height:210px;display:block}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+table.t{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+table.t th,table.t td{text-align:right;padding:3px 6px;border-bottom:1px solid var(--line)}table.t th:first-child,table.t td:first-child{text-align:left}
+table.t th{color:var(--muted);font-weight:500}
+/* focus */
+#focus{display:flex;flex-direction:column;align-items:center;gap:10px}
+#ring{position:relative;width:150px;height:150px}
+#ring svg{width:150px;height:150px;transform:rotate(-90deg)}
+#ring .in{position:absolute;inset:0;display:grid;place-items:center;text-align:center}
+#ring b{font-size:30px;font-weight:650;font-variant-numeric:tabular-nums;display:block}
+#ring span{font-size:12px;color:var(--muted)}
+.presets{display:flex;gap:6px}
+.chip{font-size:12px;padding:5px 11px;border-radius:14px;background:var(--sheen),rgba(255,255,255,.04);border:1px solid var(--line);color:var(--muted)}
+.chip:hover,.chip.on{color:var(--text);border-color:rgba(94,231,255,.4)}
+.in-row{display:flex;gap:6px;width:100%}
+.txt{flex:1;padding:8px 11px;border-radius:11px;background:rgba(0,0,0,.32);border:1px solid var(--line);outline:none;user-select:text;min-width:0}
+.txt:focus{border-color:rgba(94,231,255,.5)}
+.btn{padding:8px 16px;border-radius:11px;background:linear-gradient(180deg,#fff,#dfe3ec);color:#111;font-weight:600;white-space:nowrap}
+.btn.ghost{background:rgba(255,255,255,.08);color:var(--text)}
+/* heatmap */
+#heat{display:grid;grid-template-columns:repeat(24,1fr);gap:3px}
+#heat div{aspect-ratio:1/1.6;border-radius:4px;background:rgba(255,255,255,.05)}
+.hx{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;font-size:10px;color:var(--faint);margin-top:4px}.hx span{text-align:center}
+/* lists */
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.row:last-child{border-bottom:0}
+.row .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .n i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:7px;vertical-align:0}
+.row .h{color:var(--muted);font-variant-numeric:tabular-nums;font-size:12.5px}
+.row .bar{grid-column:1/-1;margin-top:3px;height:4px}
+.empty{color:var(--faint);font-size:12.5px;padding:10px 0}
+.task{display:flex;align-items:flex-start;gap:10px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.task:last-child{border-bottom:0}
+.task button.ck{width:18px;height:18px;border-radius:6px;border:1.6px solid var(--muted);flex:none;margin-top:1px}
+.task button.ck:hover{border-color:var(--ok);background:rgba(12,163,12,.2)}
+.task .due{color:var(--muted);font-size:11.5px;margin-left:auto;white-space:nowrap}
+.task.gone{opacity:.35;text-decoration:line-through;transition:opacity .4s}
+#tasks{max-height:250px;overflow-y:auto}
+#ins p{padding:6px 0 6px 12px;border-left:2px solid rgba(94,231,255,.45);margin-bottom:6px;color:rgba(243,244,247,.88)}
+.asks{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+#tip{position:fixed;pointer-events:none;z-index:9;padding:7px 10px;border-radius:10px;background:rgba(20,21,27,.96);border:1px solid var(--line);font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.4);display:none;white-space:nowrap}
+#tip b{display:block;margin-bottom:2px}
+#tip .r{display:flex;gap:8px;justify-content:space-between}#tip .r i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);padding:9px 14px;border-radius:12px;background:rgba(20,21,27,.96);border:1px solid var(--line);display:none;align-items:center;gap:10px;z-index:9}
+[hidden]{display:none!important}
+</style></head>
+<body><div class="app">
+<header>
+  <canvas id="mini" width="108" height="72"></canvas>
+  <div><h1 id="hello">Tu día</h1><small id="sub">Cargando…</small></div>
+  <div class="sp"></div>
+  <div class="seg nd" id="range"><button data-d="1">Hoy</button><button data-d="7" class="on">7 días</button><button data-d="30">30 días</button></div>
+  <button class="ib nd" id="reload" title="Actualizar"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+  <span class="div"></span>
+  <button class="ib nd" data-p="lock" title="Bloquear"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+  <button class="ib nd" data-p="sleep" title="Suspender"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+  <button class="ib nd" data-p="restart" title="Reiniciar (30 s, cancelable)"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5"/></svg></button>
+  <button class="ib nd danger" data-p="shutdown" title="Apagar (30 s, cancelable)"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
+  <span class="div"></span>
+  <button class="ib nd" id="min" title="Minimizar"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <button class="ib nd danger" id="close" title="Cerrar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</header>
+<main>
+  <section class="kpi">
+    <div class="card tile"><h2>Trabajo hoy</h2><div class="v" id="kWork">–</div><div class="s"><span class="goal">Meta <input id="goalIn" type="number" placeholder="–" min="0" max="16" step=".5" title="Horas de trabajo al día"> h</span> <span id="kGoal"></span></div><div class="bar"><i id="kGoalBar" style="width:0"></i></div></div>
+    <div class="card tile"><h2>Eficiencia</h2><div class="v" id="kEff">–</div><div class="s" id="kEffS"></div></div>
+    <div class="card tile"><h2>Enfoque profundo</h2><div class="v" id="kFocus">–</div><div class="s" id="kFocusS"></div></div>
+    <div class="card tile"><h2>Racha</h2><div class="v" id="kStreak">–</div><div class="s" id="kStreakS">días seguidos con 1 h o más de trabajo</div></div>
+    <div class="card tile"><h2>Tareas</h2><div class="v" id="kTasks">–</div><div class="s" id="kTasksS"></div></div>
+  </section>
+
+  <section class="card span8" id="days">
+    <h2>Tiempo por día<span class="sp"></span><button class="link nd" id="tblBtn">Ver tabla</button></h2>
+    <svg id="daysSvg" role="img" aria-label="Horas por día y tipo de uso"></svg>
+    <div id="daysTbl" hidden></div>
+    <div class="legend" id="legend"></div>
+  </section>
+  <section class="card span4">
+    <h2>Modo enfoque</h2>
+    <div id="focus">
+      <div id="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" stroke="rgba(255,255,255,.08)" stroke-width="7" fill="none"/><circle id="arc" cx="50" cy="50" r="44" stroke="var(--c1)" stroke-width="7" fill="none" stroke-linecap="round" stroke-dasharray="276.5" stroke-dashoffset="276.5"/></svg>
+        <div class="in"><div><b id="fTime">25:00</b><span id="fLbl">listo para empezar</span></div></div></div>
+      <div class="presets" id="presets"><button class="chip" data-m="25">25 min</button><button class="chip on" data-m="50">50 min</button><button class="chip" data-m="90">90 min</button></div>
+      <div class="in-row"><input class="txt" id="fWhat" placeholder="¿En qué? (ej. tesis, plano Rimac)"><button class="btn" id="fGo">Empezar</button></div>
+    </div>
+  </section>
+
+  <section class="card span5">
+    <h2>Cuándo trabajas<span class="sp"></span><span id="best" style="font-weight:500"></span></h2>
+    <div id="heat"></div>
+    <div class="hx" id="hx"></div>
+  </section>
+  <section class="card span7">
+    <h2>Proyectos<span class="sp"></span><span style="font-weight:400;color:var(--faint)">clic en las horas para fijar una meta</span></h2>
+    <div id="projects"></div>
+  </section>
+
+  <section class="card span4">
+    <h2>Programas</h2>
+    <div id="apps"></div>
+  </section>
+  <section class="card span4">
+    <h2>Pendientes<span class="sp"></span><span id="tCount" style="font-weight:400"></span></h2>
+    <div id="tasks"></div>
+    <div class="in-row" style="margin-top:8px"><input class="txt" id="tNew" placeholder="Nueva tarea… (Enter)"></div>
+  </section>
+  <section class="card span4">
+    <h2>Jarvis opina<span class="sp"></span><button class="link nd" id="insBtn">Actualizar</button></h2>
+    <div id="ins"><div class="empty">Pensando en tu semana…</div></div>
+    <div class="asks" id="asks"></div>
+  </section>
+</main>
+</div>
+<div id="tip"></div>
+<div id="toast"><span id="toastT"></span><button class="btn ghost" id="toastB" hidden>Cancelar</button></div>
+<script src="eyes.js"></script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const CATS = [['trabajo', 'Trabajo', 'var(--c1)'], ['comunicación', 'Comunicación', 'var(--c2)'], ['navegación', 'Navegación', 'var(--c3)'], ['ocio', 'Ocio', 'var(--c4)'], ['otros', 'Otros', 'var(--c5)']];
+const COLOR = Object.fromEntries(CATS.map(c => [c[0], c[2]]));
+const dur = s => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h} h${m ? ' ' + m + ' min' : ''}` : `${m} min`; };
+const hh = s => (s / 3600).toFixed(1).replace('.0', '');
+const dayKey = t => new Date(t).toLocaleDateString('en-CA');
+const mini = Eyes($('#mini'), { frame: false });
+let days = 7, A = null, busy = false;
+
+/* ---------- hover tooltip, shared ---------- */
+const tip = $('#tip');
+function showTip(e, html) { tip.innerHTML = html; tip.style.display = 'block'; const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(innerWidth - w - 8, e.clientX + 14) + 'px'; tip.style.top = Math.max(8, e.clientY - h - 10) + 'px'; }
+const hideTip = () => tip.style.display = 'none';
+
+function toast(text, cancel) {
+  $('#toastT').textContent = text; $('#toastB').hidden = !cancel; $('#toast').style.display = 'flex';
+  clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').style.display = 'none', cancel ? 30000 : 3500);
+}
+$('#toastB').onclick = () => jarvis.power('cancel');
+
+/* ---------- load ---------- */
+async function load() {
+  if (busy) return; busy = true;
+  try { A = await jarvis.brain('/api/analytics?days=' + days); render(); }
+  catch (e) { $('#sub').textContent = 'No pude cargar: ' + e.message.replace(/^Error invoking remote method '\w+': (Error: )?/, ''); }
+  finally { busy = false; }
+}
+function render() {
+  const t = A.today, h = new Date().getHours();
+  $('#hello').textContent = h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+  $('#sub').textContent = new Date().toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long' }) + ` · ${dur(t.total)} en la PC hoy`;
+  // tiles
+  $('#kWork').innerHTML = dur(t.work).replace(/ (h|min)/g, '<small>$1</small>'); // dur() is digits and units only
+  const g = A.goals.dailyWorkHours; if (document.activeElement !== $('#goalIn')) $('#goalIn').value = g || '';
+  $('#kGoal').textContent = g ? `· ${t.goalWork}%` : '';
+  $('#kGoalBar').style.width = (g ? t.goalWork : 0) + '%'; $('#kGoalBar').style.background = t.goalWork >= 100 ? 'var(--ok)' : 'var(--c1)';
+  $('#kEff').innerHTML = `${t.efficiency}<small>%</small>`;
+  $('#kEffS').textContent = `del tiempo en trabajo · semana ${A.weekEfficiency}%`;
+  $('#kFocus').innerHTML = `${t.focusBlocks}<small>${t.focusBlocks === 1 ? 'bloque' : 'bloques'}</small>`;
+  $('#kFocusS').textContent = t.longestFocus ? `el más largo: ${dur(t.longestFocus)}` + (t.focusSessions ? ` · ${t.focusSessions} con temporizador` : '') : 'de 25 min o más sin distraerte';
+  $('#kStreak').innerHTML = `${A.streak}<small>${A.streak === 1 ? 'día' : 'días'}</small>`;
+  $('#kTasks').innerHTML = `${t.tasksDone}<small>hechas hoy</small>`;
+  $('#kTasksS').textContent = `${t.tasksOpen} pendientes`;
+  drawDays(); drawHeat(); drawProjects(); drawApps(); drawTasks();
+}
+
+/* ---------- days: stacked bars, one color per kind of use (fixed order) ---------- */
+function series() {
+  const by = Object.fromEntries(A.daily.map(d => [d.date, d])), out = [];
+  for (let i = days - 1; i >= 0; i--) { const k = dayKey(Date.now() - i * 86400e3); out.push(by[k] || { date: k, total: 0 }); }
+  return out;
+}
+function drawDays() {
+  const svg = $('#daysSvg'), W = svg.clientWidth || 700, H = 210, L = 34, B = 22, T = 8, data = series();
+  const max = Math.max(3600, ...data.map(d => d.total)), stepH = max > 10 * 3600 ? 4 : max > 4 * 3600 ? 2 : 1, top = Math.ceil(max / 3600 / stepH) * stepH;
+  const y = v => T + (H - T - B) * (1 - v / (top * 3600)), slot = (W - L) / data.length, bw = Math.min(42, slot * .62);
+  let s = '';
+  for (let v = 0; v <= top; v += stepH) s += `<line x1="${L}" x2="${W}" y1="${y(v * 3600)}" y2="${y(v * 3600)}" stroke="rgba(255,255,255,${v ? .06 : .16})"/><text x="${L - 6}" y="${y(v * 3600) + 4}" fill="rgba(243,244,247,.45)" font-size="10.5" text-anchor="end">${v} h</text>`;
+  data.forEach((d, i) => {
+    const x = L + slot * i + (slot - bw) / 2; let acc = 0; const segs = CATS.filter(c => d[c[0]] > 0);
+    segs.forEach(([k], j) => {
+      const y1 = y(acc + d[k]), y0 = y(acc), hgt = Math.max(0, y0 - y1 - (j ? 2 : 0)); acc += d[k];
+      const r = j === segs.length - 1 ? Math.min(4, hgt / 2, bw / 2) : 0;
+      s += r ? `<path d="M${x},${y0 - (j ? 2 : 0)} V${y1 + r} Q${x},${y1} ${x + r},${y1} H${x + bw - r} Q${x + bw},${y1} ${x + bw},${y1 + r} V${y0 - (j ? 2 : 0)} Z" fill="${COLOR[k]}"/>`
+             : `<rect x="${x}" y="${y1}" width="${bw}" height="${hgt}" fill="${COLOR[k]}"/>`;
+    });
+    const dd = new Date(d.date + 'T12:00'), lab = days > 14 ? (i % 5 === 4 || i === data.length - 1 ? dd.getDate() : '') : dd.toLocaleDateString('es-PE', { weekday: 'short' }).replace('.', '');
+    s += `<text x="${x + bw / 2}" y="${H - 6}" fill="rgba(243,244,247,${i === data.length - 1 ? .9 : .45})" font-size="10.5" text-anchor="middle">${lab}</text>`;
+    s += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" fill="transparent"/>`;
+  });
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = s;
+  svg.onmousemove = e => { const h = e.target.closest('.hit'); if (!h) return hideTip(); const d = data[+h.dataset.i];
+    showTip(e, `<b>${new Date(d.date + 'T12:00').toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'short' })}</b>` +
+      CATS.filter(c => d[c[0]] > 0).map(([k, n, c]) => `<div class="r"><span><i style="background:${c}"></i>${n}</span><span>${dur(d[k])}</span></div>`).join('') +
+      `<div class="r" style="color:var(--muted);margin-top:3px"><span>Eficiencia</span><span>${d.efficiency ?? 0}%</span></div>`); };
+  svg.onmouseleave = hideTip;
+  $('#legend').innerHTML = CATS.map(([, n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join('');
+  $('#daysTbl').innerHTML = `<table class="t"><tr><th>Día</th>${CATS.map(c => `<th>${c[1]}</th>`).join('')}<th>Eficiencia</th></tr>` +
+    data.map(d => `<tr><td>${d.date}</td>${CATS.map(c => `<td>${hh(d[c[0]] || 0)} h</td>`).join('')}<td>${d.efficiency ?? 0}%</td></tr>`).join('') + '</table>';
+}
+$('#tblBtn').onclick = () => { const on = $('#daysTbl').hidden; $('#daysTbl').hidden = !on; $('#daysSvg').style.display = on ? 'none' : 'block'; $('#tblBtn').textContent = on ? 'Ver gráfico' : 'Ver tabla'; };
+
+/* ---------- hours: one blue ramp, darker = less ---------- */
+function drawHeat() {
+  const max = Math.max(1, ...A.hours);
+  $('#heat').innerHTML = A.hours.map((v, h) => { const k = v / max;
+    return `<div data-h="${h}" style="background:${v ? `color-mix(in oklab, #3987e5 ${Math.round(18 + k * 82)}%, #15161b)` : ''}"></div>`; }).join('');
+  $('#hx').innerHTML = A.hours.map((_, h) => `<span>${h % 3 === 0 ? h : ''}</span>`).join('');
+  $('#best').textContent = A.hours.some(Boolean) ? `rindes más a las ${A.bestHour}:00` : '';
+  $('#heat').onmousemove = e => { const c = e.target.closest('[data-h]'); if (!c) return hideTip(); const h = +c.dataset.h;
+    showTip(e, `<b>${h}:00 – ${h + 1}:00</b>${dur(A.hours[h])} de trabajo en ${days === 1 ? 'el día' : days + ' días'}`); };
+  $('#heat').onmouseleave = hideTip;
+}
+
+/* ---------- projects: time and goal ---------- */
+function drawProjects() {
+  if (!A.projects.length) { $('#projects').innerHTML = '<div class="empty">Cuando abras un plano, un documento o un proyecto, aparece aquí con su tiempo.</div>'; return; }
+  const max = Math.max(...A.projects.map(p => p.goal || p.secs));
+  $('#projects').innerHTML = A.projects.slice(0, 7).map((p, i) => {
+    const pct = p.goal ? Math.min(100, Math.round(p.secs / p.goal * 100)) : null;
+    return `<div class="row"><span class="n" title="${esc(p.project)}">${esc(p.project)} <span style="color:var(--faint)">· ${esc(p.app)} · ${p.days} ${p.days === 1 ? 'día' : 'días'}</span></span>
+      <button class="h nd" data-i="${i}" title="Fijar meta de horas">${dur(p.secs)}${p.goal ? ` / ${hh(p.goal)} h · ${pct}%` : ' · + meta'}</button>
+      <div class="bar"><i style="width:${p.goal ? pct : Math.round(p.secs / max * 100)}%;background:${p.goal && pct >= 100 ? 'var(--ok)' : 'var(--c1)'}"></i></div></div>`; }).join('');
+  $$('#projects button.h').forEach(b => b.onclick = () => {
+    const p = A.projects[+b.dataset.i], inp = document.createElement('input');
+    inp.type = 'number'; inp.min = 0; inp.step = 1; inp.className = 'txt'; inp.style.cssText = 'width:80px;padding:2px 6px'; inp.placeholder = 'horas'; inp.value = p.goal ? hh(p.goal) : '';
+    b.replaceWith(inp); inp.focus();
+    const done = async ok => { if (ok && inp.value !== '') await setGoals(gl => { gl.projects = gl.projects || {}; if (+inp.value > 0) gl.projects[p.project] = +inp.value; else delete gl.projects[p.project]; }); load(); };
+    inp.onkeydown = e => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); }; inp.onblur = () => done(true);
+  });
+}
+async function setGoals(edit) {
+  const gl = JSON.parse(JSON.stringify(A.goals || {})); edit(gl);
+  await jarvis.brain('/api/sync', { changes: { settings: [{ id: 'goals', value: gl, updated: Date.now() }] } });
+}
+$('#goalIn').onchange = async () => { const v = +$('#goalIn').value; await setGoals(gl => { if (v > 0) gl.dailyWorkHours = Math.min(16, v); else delete gl.dailyWorkHours; }); load(); };
+
+/* ---------- apps ---------- */
+function drawApps() {
+  if (!A.apps.length) { $('#apps').innerHTML = '<div class="empty">Todavía no hay actividad registrada en este periodo.</div>'; return; }
+  const max = A.apps[0].secs;
+  $('#apps').innerHTML = A.apps.slice(0, 8).map(a => `<div class="row"><span class="n"><i style="background:${COLOR[a.cat] || COLOR.otros}"></i>${esc(a.app)}</span><span class="h">${dur(a.secs)}</span>
+    <div class="bar"><i style="width:${Math.round(a.secs / max * 100)}%;background:${COLOR[a.cat] || COLOR.otros}"></i></div></div>`).join('');
+}
+
+/* ---------- tasks (the same list as the Echo and the phone) ---------- */
+function drawTasks() {
+  const list = A.openTasks || [];
+  $('#tCount').textContent = list.length ? list.length + ' abiertas' : '';
+  $('#tasks').innerHTML = list.length ? list.map((t, i) => `<div class="task"><button class="ck nd" data-i="${i}" title="Marcar como hecha"></button><span>${esc(t.text)}</span>${t.due ? `<span class="due">${new Date(t.due).toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })}</span>` : ''}</div>`).join('')
+    : '<div class="empty">Nada pendiente. Dile a Jarvis «anota…» desde cualquier lado.</div>';
+  $$('#tasks .ck').forEach(b => b.onclick = async () => {
+    const t = list[+b.dataset.i]; b.closest('.task').classList.add('gone');
+    await jarvis.brain('/api/sync', { changes: { tasks: [{ ...t, done: true, updated: Date.now() }] } });
+    mini.mood('happy'); setTimeout(() => mini.mood('idle'), 1500); setTimeout(load, 500);
+  });
+}
+$('#tNew').onkeydown = async e => {
+  if (e.key !== 'Enter' || !$('#tNew').value.trim()) return;
+  const now = Date.now(), text = $('#tNew').value.trim(); $('#tNew').value = '';
+  await jarvis.brain('/api/sync', { changes: { tasks: [{ id: 'pc-' + crypto.randomUUID(), text, done: false, list: 'inbox', created: now, updated: now }] } });
+  load();
+};
+
+/* ---------- Jarvis's read of your week ---------- */
+async function insights(fresh) {
+  $('#insBtn').textContent = 'Pensando…';
+  try { const r = await jarvis.brain('/api/insights' + (fresh ? '?fresh=1' : '')); $('#ins').innerHTML = r.lines.map(l => `<p>${esc(l)}</p>`).join('') || '<div class="empty">Sin datos suficientes todavía.</div>'; }
+  catch (e) { $('#ins').innerHTML = `<div class="empty">No pude: ${esc(e.message.replace(/^Error invoking remote method '\w+': (Error: )?/, ''))}</div>`; }
+  $('#insBtn').textContent = 'Actualizar';
+}
+$('#insBtn').onclick = () => insights(true);
+const ASKS = ['Analiza mi semana y dame un plan para mañana', '¿En qué estoy perdiendo más tiempo?', 'Arma mi horario de mañana con mis pendientes', '¿Cómo voy con mis metas?'];
+$('#asks').innerHTML = ASKS.map(a => `<button class="chip">${esc(a)}</button>`).join('');
+$('#asks').onclick = e => { const b = e.target.closest('.chip'); if (b) jarvis.chat(b.textContent); };
+
+/* ---------- focus timer (it runs in the app: closing this window doesn't stop it) ---------- */
+let preset = 50, F = null, fTick;
+$('#presets').onclick = e => { const b = e.target.closest('[data-m]'); if (!b || F) return; preset = +b.dataset.m; $$('#presets .chip').forEach(c => c.classList.toggle('on', c === b)); paintFocus(); };
+$('#fGo').onclick = async () => { F ? await jarvis.focus({ action: 'stop' }) : await jarvis.focus({ action: 'start', minutes: preset, label: $('#fWhat').value.trim() }); };
+$('#fWhat').onkeydown = e => { if (e.key === 'Enter' && !F) $('#fGo').click(); };
+function paintFocus() {
+  const total = F ? F.planned * 1000 : preset * 60000, left = F ? Math.max(0, F.end - Date.now()) : total;
+  const m = Math.floor(left / 60000), s = Math.floor(left / 1000) % 60;
+  $('#fTime').textContent = `${m}:${String(s).padStart(2, '0')}`;
+  $('#fLbl').textContent = F ? (F.label || 'enfocado') : 'listo para empezar';
+  $('#arc').style.strokeDashoffset = 276.5 * (F ? left / total : 1);
+  $('#fGo').textContent = F ? 'Detener' : 'Empezar'; $('#fGo').classList.toggle('ghost', !!F); $('#fWhat').disabled = !!F;
+}
+function setFocus(f) { F = f; clearInterval(fTick); if (F) fTick = setInterval(paintFocus, 1000); paintFocus(); if (!F) setTimeout(load, 1500); }
+jarvis.on('focus', setFocus);
+jarvis.focus().then(setFocus);
+
+/* ---------- power ---------- */
+$$('[data-p]').forEach(b => b.onclick = () => jarvis.power(b.dataset.p));
+jarvis.on('power', p => toast(p.word, !!p.pending));
+
+/* ---------- window ---------- */
+$('#min').onclick = () => jarvis.dashMin();
+$('#close').onclick = () => jarvis.dashHide();
+$('#reload').onclick = () => { load(); };
+$('#range').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; days = +b.dataset.d; $$('#range button').forEach(x => x.classList.toggle('on', x === b)); load(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') jarvis.dashHide(); });
+let dataT; jarvis.on('data-changed', () => { clearTimeout(dataT); dataT = setTimeout(load, 1500); });
+jarvis.on('mood', m => mini.mood(m));
+addEventListener('resize', () => { if (A) drawDays(); });
+setInterval(() => { if (!document.hidden) load(); }, 60000);
+load(); insights(false);
+</script>
+</body></html>

@@ -8,7 +8,7 @@ const { Tracker } = require('./tracker');
 
 const BRAIN = 'https://jarvis-brain.jorgelvl133.workers.dev';
 const DEVICE = 'pc-' + os.hostname().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
-const HOTKEY = 'CommandOrControl+Shift+Space', VOICEKEY = 'CommandOrControl+Shift+J';
+const HOTKEY = 'CommandOrControl+Shift+Space', VOICEKEY = 'CommandOrControl+Shift+J', DASHKEY = 'CommandOrControl+Shift+D';
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 app.setAppUserModelId('com.jarvis.desktop');
@@ -47,8 +47,8 @@ async function api(p, body) {
 }
 
 /* ---------- windows ---------- */
-let bubble, panel, tray;
-const send = (ch, data) => { for (const w of [bubble, panel]) if (w && !w.isDestroyed()) w.webContents.send(ch, data); };
+let bubble, panel, tray, dash;
+const send = (ch, data) => { for (const w of [bubble, panel, dash]) if (w && !w.isDestroyed()) w.webContents.send(ch, data); };
 const state = () => ({ paired: !!KEY, paused: settings.paused, device: DEVICE, live, hotkey: 'Ctrl+Shift+Espacio', voicekey: 'Ctrl+Shift+J' });
 
 function createBubble() {
@@ -61,12 +61,33 @@ function createBubble() {
   bubble.once('ready-to-show', () => { if (settings.bubble) bubble.showInactive(); });
 }
 
+// The chat panel is made on first use and let go after 10 minutes hidden (~80 MB back); its history reloads from the brain.
+let panelReady = null, panelIdle;
+const panelOpen = () => panel && !panel.isDestroyed();
 function createPanel() {
   panel = new BrowserWindow({ width: 440, height: 660, frame: false, show: false, skipTaskbar: false, resizable: true, minWidth: 360, minHeight: 420,
     backgroundColor: '#00000000', backgroundMaterial: 'acrylic', title: 'Jarvis', icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') } });
+  panelReady = new Promise(res => panel.webContents.once('did-finish-load', res));
   panel.loadFile(path.join(__dirname, 'renderer', 'panel.html'));
   panel.on('close', e => { if (!app.isQuitting) { e.preventDefault(); panel.hide(); } });
+  panel.on('hide', () => { clearTimeout(panelIdle); panelIdle = setTimeout(() => { if (panelOpen() && !panel.isVisible() && !busy) panel.destroy(); }, 10 * 60000); });
+  panel.on('show', () => clearTimeout(panelIdle));
+  panel.on('closed', () => { panel = null; });
+}
+/** Run fn once the panel exists and its page is loaded. */
+async function withPanel(fn) { if (!panelOpen()) createPanel(); await panelReady; if (panelOpen()) fn(); }
+
+/** The dashboard: time, efficiency, projects, tasks, focus, insights and power, in a big glass window. */
+function showDashboard() {
+  if (dash && !dash.isDestroyed()) { if (dash.isMinimized()) dash.restore(); dash.show(); dash.focus(); return; }
+  const wa = screen.getPrimaryDisplay().workArea;
+  dash = new BrowserWindow({ width: Math.min(1280, wa.width - 80), height: Math.min(820, wa.height - 60), minWidth: 900, minHeight: 600, frame: false, show: false,
+    backgroundColor: '#00000000', backgroundMaterial: 'acrylic', title: 'Jarvis · Panel', icon: path.join(__dirname, 'assets', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js') } });
+  dash.loadFile(path.join(__dirname, 'renderer', 'dashboard.html'));
+  dash.once('ready-to-show', () => dash.show());
+  dash.on('closed', () => { dash = null; }); // closed, not hidden: it costs nothing while you don't look at it
 }
 
 function placePanel() {
@@ -75,8 +96,10 @@ function placePanel() {
   const y = b.y - h - 8 >= d.y ? b.y - h - 8 : Math.min(b.y + b.height + 8, d.y + d.height - h - 8);
   panel.setPosition(Math.round(x), Math.round(y));
 }
-function showPanel(focusInput = true) { if (!panel.isVisible()) placePanel(); panel.show(); panel.focus(); if (focusInput) send('focus-input'); }
-function togglePanel() { if (panel.isVisible() && panel.isFocused()) panel.hide(); else showPanel(); }
+function showPanel(focusInput = true, then) {
+  return withPanel(() => { if (!panel.isVisible()) placePanel(); panel.show(); panel.focus(); if (focusInput) send('focus-input'); if (then) then(); });
+}
+function togglePanel() { if (panelOpen() && panel.isVisible() && panel.isFocused()) panel.hide(); else showPanel(); }
 
 function buildTray() {
   const img = nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png'));
@@ -85,6 +108,13 @@ function buildTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Hablar con Jarvis   (Ctrl+Shift+Espacio)', click: () => showPanel() },
     { label: 'Dictar a Jarvis   (Ctrl+Shift+J)', click: () => startVoice() },
+    { label: 'Panel: tiempo, tareas y enfoque   (Ctrl+Shift+D)', click: () => showDashboard() },
+    { type: 'separator' },
+    { label: 'Bloquear', click: () => doPower('lock') },
+    { label: 'Suspender', click: () => doPower('sleep') },
+    { label: 'Reiniciar (30 s)', click: () => doPower('restart') },
+    { label: 'Apagar (30 s)', click: () => doPower('shutdown') },
+    { label: 'Cancelar apagado', click: () => doPower('cancel') },
     { type: 'separator' },
     { label: 'Cara flotante', type: 'checkbox', checked: settings.bubble, click: m => { settings.bubble = m.checked; saveSettings(); m.checked ? bubble.showInactive() : bubble.hide(); } },
     { label: 'Registrar mi actividad', type: 'checkbox', checked: !settings.paused, click: m => { settings.paused = !m.checked; saveSettings(); tracker.setPaused(settings.paused); send('state', state()); } },
@@ -99,19 +129,67 @@ function applyAutostart() { if (app.isPackaged) app.setLoginItemSettings({ openA
 
 /* ---------- the agent: Jarvis acts on the PC ---------- */
 const newId = p => p + '-' + require('crypto').randomUUID();
+/* ---------- power and focus (shared by the tools, the dashboard, the tray and remote orders) ---------- */
+let pendingPower = null;
+async function doPower(action, from) {
+  const r = await tools.power(action);
+  pendingPower = action === 'shutdown' || action === 'restart' ? { action, at: Date.now() + 30000 } : action === 'cancel' ? null : pendingPower;
+  const word = { shutdown: 'Apago la PC en 30 segundos', restart: 'Reinicio la PC en 30 segundos', sleep: 'Suspendo la PC', lock: 'PC bloqueada', cancel: 'Apagado cancelado' }[action] || 'Listo';
+  send('power', { pending: pendingPower, action, word });
+  if (from) new Notification({ title: 'Jarvis', body: word + ' (pedido desde ' + (from.startsWith('echo') ? 'el Echo' : from.startsWith('phone') ? 'el celular' : from) + ')' }).show();
+  return { ...r, word };
+}
+
+let focus = null, focusTimer = null;
+const focusState = () => focus ? { ...focus, left: Math.max(0, focus.end - Date.now()) } : null;
+const focusApi = {
+  start(minutes, label) {
+    if (focus) this.stop(false);
+    const now = Date.now(); focus = { label, start: now, end: now + minutes * 60000, planned: minutes * 60 };
+    focusTimer = setTimeout(() => this.stop(true), minutes * 60000);
+    send('focus', focusState()); send('mood', 'happy');
+    return { ok: true, minutes, label, endsAt: new Date(focus.end).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }) };
+  },
+  stop(completed = false) {
+    if (!focus) return { ok: false, error: 'no hay enfoque en curso' };
+    clearTimeout(focusTimer);
+    const f = focus, end = Math.min(Date.now(), f.end); focus = null;
+    send('focus', null);
+    if (end - f.start > 60000) api('/api/focus', { label: f.label, start: f.start, end, planned: f.planned, completed }).catch(() => {});
+    if (completed) { new Notification({ title: 'Jarvis', body: 'Terminó tu bloque de enfoque' + (f.label ? ' (' + f.label + ')' : '') + '. Tómate 5 minutos.' }).show(); send('mood', 'happy'); }
+    return { ok: true, minutes: Math.round((end - f.start) / 60000), completed };
+  },
+};
+
+/* ---------- this PC's network card, so the Echo can wake it (Wake-on-LAN) ---------- */
+function pickNic() {
+  const all = Object.entries(os.networkInterfaces()).flatMap(([name, list]) => list.map(x => ({ name, ...x })))
+    .filter(x => x.family === 'IPv4' && !x.internal && x.mac && x.mac !== '00:00:00:00:00:00' && !/vethernet|virtual|vmware|vbox|hyper-v|loopback|tailscale|zerotier|wsl/i.test(x.name));
+  const nic = all.find(x => /ethernet/i.test(x.name)) || all[0];
+  if (!nic) return null;
+  const ip = nic.address.split('.').map(Number), mask = nic.netmask.split('.').map(Number);
+  return { mac: nic.mac.toUpperCase().replace(/:/g, '-'), ip: nic.address, broadcast: ip.map((b, i) => (b | (~mask[i] & 255))).join('.'), wired: /ethernet/i.test(nic.name), name: os.hostname() };
+}
+function reportNetwork() {
+  const value = pickNic();
+  if (!value || JSON.stringify(value) === JSON.stringify(settings.lastNet)) return;
+  ctx.sync('settings', { id: 'pc', value }).then(() => { settings.lastNet = value; saveSettings(); }).catch(() => {});
+}
+
 const ctx = {
-  device: DEVICE, api, id: newId,
+  device: DEVICE, api, id: newId, focus: focusApi,
   sync: (table, row) => api('/api/sync', { changes: { [table]: [{ ...row, updated: Date.now() }] } }),
   async confirm(title, detail) {
-    if (panel.isVisible()) panel.focus();
-    const r = await dialog.showMessageBox(panel.isVisible() ? panel : null, { type: 'question', buttons: ['Permitir', 'Cancelar'], defaultId: 1, cancelId: 1, title: 'Jarvis', message: title, detail, noLink: true });
+    const shown = panelOpen() && panel.isVisible(); if (shown) panel.focus();
+    const r = await dialog.showMessageBox(shown ? panel : null, { type: 'question', buttons: ['Permitir', 'Cancelar'], defaultId: 1, cancelId: 1, title: 'Jarvis', message: title, detail, noLink: true });
     return r.response === 0;
   },
 };
 const LABELS = { open_app: 'Abriendo programa', open_path: 'Abriendo', open_url: 'Abriendo web', search_files: 'Buscando archivos', screenshot: 'Mirando tu pantalla',
   media: 'Música/volumen', list_windows: 'Revisando ventanas', focus_window: 'Cambiando de ventana', close_window: 'Cerrando ventanas', clipboard_read: 'Leyendo portapapeles',
   clipboard_write: 'Copiando', lock_pc: 'Bloqueando la PC', notify: 'Notificando', system_info: 'Revisando la PC', run_command: 'Comando', add_task: 'Anotando tarea',
-  remember: 'Recordando', create_reminder: 'Creando recordatorio', say_on_echo: 'Hablando en el Echo', activity_report: 'Revisando tu actividad' };
+  remember: 'Recordando', create_reminder: 'Creando recordatorio', say_on_echo: 'Hablando en el Echo', activity_report: 'Revisando tu actividad',
+  power: 'Energía de la PC', get_analytics: 'Revisando tu analítica', set_goal: 'Fijando meta', start_focus: 'Modo enfoque' };
 
 let busy = false;
 async function ask({ text = '', audio = null, withScreen = false }) {
@@ -138,7 +216,7 @@ async function ask({ text = '', audio = null, withScreen = false }) {
   } catch (e) { send('mood', 'confused'); setTimeout(() => !busy && send('mood', 'idle'), 2000); throw e; }
   finally { busy = false; }
 }
-function startVoice() { showPanel(false); send('voice-start'); }
+function startVoice() { showPanel(false, () => send('voice-start')); }
 
 /* ---------- live link to the brain ---------- */
 let ws = null, live = false, wsTimer;
@@ -149,14 +227,19 @@ function connect() {
   ws.onopen = () => { live = true; send('state', state()); };
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
-    if (m.type === 'say' && m.from !== DEVICE && ['pc', 'all', DEVICE].includes(m.to)) { send('say', m.text); new Notification({ title: 'Jarvis', body: m.text }).show(); }
+    if (m.type === 'say' && m.from !== DEVICE && ['pc', 'all', DEVICE].includes(m.to)) { withPanel(() => send('say', m.text)); new Notification({ title: 'Jarvis', body: m.text }).show(); }
     else if (m.type === 'pc-ask' && m.from !== DEVICE) { // "Jarvis, abre AutoCAD en la PC" said to the Echo
       const to = String(m.from || '').startsWith('echo') ? 'echo' : m.from;
       send('tool', { label: 'Pedido desde el ' + (to === 'echo' ? 'Echo' : 'celular'), args: { name: m.text } });
       ask({ text: m.text }).then(r => api('/api/say', { text: r.reply, to }))
         .catch(e => api('/api/say', { text: 'Tu PC no pudo hacerlo: ' + e.message, to }).catch(() => {}));
     }
+    else if (m.type === 'pc-power' && m.from !== DEVICE) { // "apaga la PC" from the Echo, the phone or the web
+      const to = String(m.from || '').startsWith('echo') ? 'echo' : m.from;
+      doPower(m.action, m.from || 'otro equipo').then(r => api('/api/say', { text: r.word + '.', to })).catch(() => {});
+    }
     else if (m.type === 'messages' && m.from !== DEVICE) send('history-changed');
+    else if ((m.type === 'analytics' || m.type === 'changes') && m.from !== DEVICE) send('data-changed');
   };
   ws.onclose = () => { live = false; send('state', state()); wsTimer = setTimeout(connect, 5000); };
   ws.onerror = () => {};
@@ -165,7 +248,7 @@ setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); }
 
 /* ---------- activity ---------- */
 const tracker = new Tracker({ send: body => api('/api/activity', body), exclude: settings.exclude });
-function onPaired() { send('state', state()); connect(); tracker.setPaused(settings.paused); tracker.start(); }
+function onPaired() { send('state', state()); connect(); tracker.setPaused(settings.paused); tracker.start(); reportNetwork(); setInterval(reportNetwork, 30 * 60000); }
 
 /* ---------- IPC from the windows ---------- */
 ipcMain.handle('ask', (_e, a) => ask(a || {}));
@@ -177,21 +260,35 @@ ipcMain.on('bubble-move', (_e, { dx, dy }) => { const [x, y] = bubble.getPositio
 ipcMain.on('bubble-moved', () => { const [x, y] = bubble.getPosition(); settings.bubblePos = { x, y }; saveSettings(); });
 ipcMain.on('bubble-click', () => togglePanel());
 ipcMain.on('bubble-menu', () => tray.popUpContextMenu());
-ipcMain.on('panel-hide', () => panel.hide());
+ipcMain.on('panel-hide', () => { if (panelOpen()) panel.hide(); });
 ipcMain.on('mood', (_e, m) => send('mood', m)); // the panel tells the face it's listening / speaking
+// the dashboard reads the brain through here (only these calls: the page never sees the key)
+const BRAIN_OK = /^\/api\/(analytics|insights|sync|focus|wake-pc|activity\/summary)(\?|$)/;
+ipcMain.handle('brain', (_e, p, body) => { if (!BRAIN_OK.test(String(p))) throw new Error('no permitido'); return api(p, body); });
+ipcMain.handle('power', (_e, a) => doPower(String(a)));
+ipcMain.handle('focus', (_e, a) => a && a.action === 'start' ? focusApi.start(Math.min(180, Math.max(1, a.minutes | 0)), String(a.label || '')) : a && a.action === 'stop' ? focusApi.stop(false) : focusState());
+ipcMain.on('open-dashboard', () => showDashboard());
+ipcMain.on('dash-hide', () => dash && dash.close());
+ipcMain.on('dash-min', () => dash && dash.minimize());
+ipcMain.on('chat', (_e, text) => showPanel(false, () => send('chat', String(text)))); // "ask Jarvis about this" from the dashboard
 
 app.whenReady().then(() => {
   // the panel records your voice: allow the microphone for our own pages only
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'media' && wc.getURL().startsWith('file://')));
   session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'media');
   loadKey();
-  createBubble(); createPanel(); buildTray(); applyAutostart();
+  createBubble(); buildTray(); applyAutostart();
   globalShortcut.register(HOTKEY, togglePanel);
   globalShortcut.register(VOICEKEY, startVoice);
+  globalShortcut.register(DASHKEY, showDashboard);
+  if (process.argv.includes('--dashboard')) showDashboard();
+  // test hook: --shot=file.png saves the dashboard as you'd see it
+  const shot = process.argv.find(a => a.startsWith('--shot='));
+  if (shot) { showDashboard(); setTimeout(async () => { fs.writeFileSync(shot.slice(7), (await dash.webContents.capturePage()).toPNG()); console.log('SHOT-OK'); }, 9000); }
   const pair = process.argv.find(a => a.startsWith('--pair='));
   if (pair && !KEY) claim(pair.slice(7)).catch(e => dialog.showErrorBox('Jarvis', 'No se pudo vincular: ' + e.message));
   if (KEY) onPaired();
-  else panel.once('ready-to-show', () => showPanel());
+  else showPanel();
   // test hook: jarvis.exe --ask="..." prints what Jarvis did and answered (used to check the agent without clicking)
   const testAsk = process.argv.find(a => a.startsWith('--ask='));
   if (testAsk) setTimeout(async () => {

@@ -12,5 +12,12 @@ contextBridge.exposeInMainWorld('jarvis', {
   bubbleMenu: () => ipcRenderer.send('bubble-menu'),
   hidePanel: () => ipcRenderer.send('panel-hide'),
   mood: m => ipcRenderer.send('mood', m),
-  on: (ch, fn) => { const ok = ['mood', 'tool', 'state', 'say', 'focus-input', 'voice-start', 'history-changed']; if (ok.includes(ch)) ipcRenderer.on(ch, (_e, d) => fn(d)); },
+  brain: (p, body) => ipcRenderer.invoke('brain', p, body),
+  power: a => ipcRenderer.invoke('power', a),
+  focus: a => ipcRenderer.invoke('focus', a),
+  openDashboard: () => ipcRenderer.send('open-dashboard'),
+  dashHide: () => ipcRenderer.send('dash-hide'),
+  dashMin: () => ipcRenderer.send('dash-min'),
+  chat: t => ipcRenderer.send('chat', t),
+  on: (ch, fn) => { const ok = ['mood', 'tool', 'state', 'say', 'focus-input', 'voice-start', 'history-changed', 'power', 'focus', 'data-changed', 'chat']; if (ok.includes(ch)) ipcRenderer.on(ch, (_e, d) => fn(d)); },
 });

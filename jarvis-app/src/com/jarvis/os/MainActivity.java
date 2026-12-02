@@ -428,6 +428,29 @@ public class MainActivity extends Activity {
         public void setLocation(final double lat, final double lon) {
             runOnUiThread(new Runnable() { public void run() { here = new double[]{lat, lon}; pushLocation(); } });
         }
+
+        /** Wake-on-LAN: the "magic packet" (6 x FF, then the MAC 16 times) by UDP broadcast, 3 times on ports 9 and 7. */
+        @JavascriptInterface
+        public boolean wakeOnLan(String mac, String broadcast) {
+            final String hex = mac == null ? "" : mac.replaceAll("[^0-9A-Fa-f]", "");
+            if (hex.length() != 12) return false;
+            final byte[] p = new byte[102];
+            for (int i = 0; i < 6; i++) p[i] = (byte) 0xFF;
+            for (int i = 6; i < 102; i++) p[i] = (byte) Integer.parseInt(hex.substring(((i - 6) % 6) * 2, ((i - 6) % 6) * 2 + 2), 16);
+            final String[] targets = broadcast != null && !broadcast.isEmpty() && !broadcast.equals("255.255.255.255")
+                ? new String[]{broadcast, "255.255.255.255"} : new String[]{"255.255.255.255"};
+            new Thread(new Runnable() { public void run() {
+                try (java.net.DatagramSocket s = new java.net.DatagramSocket()) {
+                    s.setBroadcast(true);
+                    for (int round = 0; round < 3; round++) {
+                        for (String t : targets) for (int port : new int[]{9, 7})
+                            s.send(new java.net.DatagramPacket(p, p.length, java.net.InetAddress.getByName(t), port));
+                        Thread.sleep(250);
+                    }
+                } catch (Exception e) { android.util.Log.w("jarvis", "wol " + e); }
+            } }).start();
+            return true;
+        }
     }
 
     private final HashMap<String, String> icons = new HashMap<>();

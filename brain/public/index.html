@@ -106,7 +106,12 @@ details .inp{margin-top:8px;width:100%}
         <input id="msg" class="inp" placeholder="Escríbele a Jarvis…" autocomplete="off" enterkeyhint="send">
         <button class="btn" id="send">Enviar</button>
       </div>
-      <div class="row" style="margin:8px 0 0"><button class="btn ghost" id="sayEcho" style="padding:7px 12px;font-size:13px">📢 Decirlo en el Echo</button></div>
+      <div class="row" style="margin:8px 0 0;flex-wrap:wrap" id="pcRow"><button class="btn ghost" id="sayEcho" style="padding:7px 12px;font-size:13px">📢 Decirlo en el Echo</button>
+        <span style="flex:1"></span><span style="color:var(--muted);font-size:13px;align-self:center">PC:</span>
+        <button class="btn ghost" data-pc="on" style="padding:7px 12px;font-size:13px">Prender</button>
+        <button class="btn ghost" data-pc="sleep" style="padding:7px 12px;font-size:13px">Suspender</button>
+        <button class="btn ghost" data-pc="shutdown" style="padding:7px 12px;font-size:13px">Apagar</button>
+        <button class="btn ghost" data-pc="cancel" style="padding:7px 12px;font-size:13px" hidden id="pcCancel">Cancelar apagado</button></div>
     </section>
     <section id="tasks" class="glass">
       <h2>Tareas</h2>
@@ -227,6 +232,18 @@ $('#msg').addEventListener('keydown', e => { if (e.key === 'Enter') $('#send').c
 $('#sayEcho').onclick = async () => {
   const t = $('#msg').value.trim(); if (!t) return toast('Escribe lo que el Echo debe decir');
   try { const r = await api('/api/say', { text: t, to: 'echo' }); $('#msg').value = ''; toast(r.devices > 1 ? 'Enviado al Echo 📢' : 'Enviado (el Echo no está conectado ahora)'); } catch (e) { toast(e.message); }
+};
+// the PC's power from anywhere: on = the Echo at home sends Wake-on-LAN; the rest, the PC app does (30 s to cancel)
+$('#pcRow').onclick = async e => {
+  const a = e.target.dataset.pc; if (!a) return;
+  if (a === 'shutdown' && !confirm('¿Apagar tu PC? (tendrás 30 segundos para cancelar)')) return;
+  try {
+    if (a === 'on') { const r = await api('/api/wake-pc', {}); return toast(r.pcOnline ? 'Tu PC ya está prendida' : r.echoOnline ? 'El Echo está prendiendo tu PC…' : 'El Echo no está conectado: no puedo prenderla'); }
+    const r = await api('/api/pc-power', { action: a });
+    if (!r.pcOnline) return toast('Tu PC está apagada o sin conexión');
+    $('#pcCancel').hidden = a !== 'shutdown'; if (a === 'shutdown') setTimeout(() => $('#pcCancel').hidden = true, 30000);
+    toast({ shutdown: 'Apagando tu PC en 30 s', sleep: 'Suspendiendo tu PC', cancel: 'Apagado cancelado' }[a]);
+  } catch (err) { toast(/registr/.test(err.message) ? 'Abre Jarvis en tu PC una vez para registrar su tarjeta de red' : err.message); }
 };
 $('#voiceBtn').onclick = () => { S.speak = !S.speak; localStorage.jarvisSpeak = S.speak ? '1' : '0'; $('#voiceBtn').style.color = S.speak ? 'var(--accent)' : ''; toast(S.speak ? 'Leeré las respuestas en voz alta' : 'Respuestas solo en texto'); };
 // voice input (Chrome/Edge/Android): Spanish of Peru

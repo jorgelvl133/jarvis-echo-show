@@ -1105,6 +1105,8 @@ function interpret(raw){
     return { kind:'stop_ring', mood:'happy', reply: snooze ? 'Te aviso otra vez en cinco minutos.' : 'Listo.', act(){ stopRing(snooze ? 5 : 0); } };
   }
 
+  // ---- the PC's power: "prende la PC" (Wake-on-LAN from here), "apágala", "suspende", "reinicia", "¿está prendida?"
+  const power = pcPowerRule(t); if (power) return power;
   // ---- "…en la PC": the PC app does it with its own tools and answers back through the Echo
   if (/\ben (la|mi) (pc|computadora|compu|laptop|maquina)\b/.test(t)) return pcRule(low);
   // ---- several requests in one sentence: the brain splits them and uses the Echo's tools
@@ -1817,6 +1819,11 @@ function connectCloud(){
     else if (m.type === 'say' && m.from !== 'echo' && (m.to || 'echo') === 'echo') {
       toFront(); respond({ mood:'happy', gesture:'wink', reply: m.text }, ++runId); // "say it on the Echo" from the phone
     }
+    else if (m.type === 'wake-pc') { // "prende la PC" from anywhere: the Echo is at home, on the same network
+      store.set('jarvis.pc', JSON.stringify({ mac: m.mac, broadcast: m.broadcast }));
+      const ok = pcWake(m); console.log('wake-pc', ok);
+      if (m.from !== 'echo') respond({ mood:'happy', gesture:'determined', reply:'Prendiendo tu PC, me lo pidieron desde ' + (String(m.from).startsWith('phone') ? 'el celular' : 'otro equipo') + '.' }, ++runId);
+    }
     else if (m.type === 'paired') { const id = ++runId; respond({ mood:'happy', gesture:'joy', reply:'Listo, vinculé tu nuevo dispositivo.' }, id); }
   };
   ws.onclose = () => { CLOUD.live = false; setTimeout(connectCloud, 5000); };
@@ -1886,6 +1893,42 @@ const pcRule = text => ({ kind:'pc', mood:'happy', stayBack:true, async load(){
     return r.pcOnline ? { reply:'Listo, se lo pedí a tu PC.', gesture:'determined' } : { mood:'sarcastic', reply:'Tu PC no está conectada ahora mismo.' };
   } catch { return { mood:'sarcastic', reply:'No pude hablar con el cerebro.' }; }
 } });
+/* The PC's power. Turning it on needs Wake-on-LAN from the same network: the Echo sends the packet itself. */
+const PC_RE = /\b(pc|computadora|compu|computador|ordenador|maquina|laptop)\b/;
+function pcWake(pc){ if (pc && pc.mac && window.JarvisHost && JarvisHost.wakeOnLan) return JarvisHost.wakeOnLan(pc.mac, pc.broadcast || ''); return false; }
+async function pcOnline(){ const st = await cloudApi('/api/stats'); return (st.devices || []).some(d => d.id.startsWith('pc-') && Date.now() - d.last_seen < 3 * 60000); }
+function pcPowerRule(t){
+  const cancelIt = /\b(cancela|cancelar|no (la )?apagues|deten|detente)\b/.test(t) && /\b(apagado|reinicio|apagues|apagar|reiniciar)\b/.test(t);
+  if (!cancelIt && !PC_RE.test(t)) return null;
+  const on = !cancelIt && /\b(prende|prendela|prender|enciende|encender|enciendela|despierta|despertar|arranca|arrancar)\b/.test(t);
+  const action = cancelIt ? 'cancel' : /\b(apaga|apagar|apagala|apagame)\b/.test(t) ? 'shutdown' : /\b(reinicia|reiniciar|reiniciala)\b/.test(t) ? 'restart'
+    : /\b(suspende|suspender|suspendela|duerme|dormir)\b/.test(t) ? 'sleep' : /\b(bloquea|bloquear|bloqueala)\b/.test(t) ? 'lock' : null;
+  const ask = !on && !action && /\b(esta|sigue|estara)\b.*\b(prendida|encendida|apagada|conectada|despierta)\b/.test(t);
+  if (!on && !action && !ask) return null;
+  return { kind:'pc-power', mood:'happy', async load(){
+    const cached = JSON.parse(store.get('jarvis.pc') || 'null');
+    if (on) {
+      try { const r = await cloudApi('/api/wake-pc', {}); // the brain sends "wake-pc" back here with the PC's card; this answer says if it's already on
+        if (r.pcOnline) return { reply:'Tu PC ya está prendida.', gesture:'wink' };
+        if (!r.echoOnline) pcWake(cached);
+        setTimeout(async () => { try { if (await pcOnline()) respond({ mood:'happy', gesture:'joy', reply:'Tu PC ya despertó.' }, ++runId); } catch {} }, 75000);
+        return { reply:'Prendiendo tu PC. Dale un minuto.', gesture:'determined' };
+      } catch (e) {
+        if (/registr/.test(e.message)) return { mood:'sarcastic', reply:'Primero abre Jarvis en tu PC una vez, para que me diga cuál es su tarjeta de red.' };
+        if (pcWake(cached)) return { reply:'Sin internet, pero le mandé la señal a tu PC por la red de la casa.', gesture:'determined' };
+        return { mood:'sarcastic', reply:'No pude hablar con el cerebro.' };
+      }
+    }
+    try {
+      if (ask) return (await pcOnline()) ? { reply:'Sí, tu PC está prendida y conectada.' } : { reply:'No, tu PC está apagada o sin conexión.' };
+      const r = await cloudApi('/api/pc-power', { action });
+      if (!r.pcOnline) return { mood:'sarcastic', reply: action === 'cancel' ? 'Tu PC no está conectada.' : 'Tu PC ya está apagada o sin conexión.' };
+      return { reply: { shutdown:'Apago tu PC en 30 segundos. Si te arrepientes, dime cancela el apagado.', restart:'Reinicio tu PC en 30 segundos.',
+        sleep:'Suspendo tu PC.', lock:'Bloqueé tu PC.', cancel:'Listo, cancelé el apagado.' }[action], gesture: action === 'cancel' ? 'wink' : 'determined' };
+    } catch { return { mood:'sarcastic', reply:'No pude hablar con el cerebro.' }; }
+  } };
+}
+
 const agentRule = text => ({ kind:'agent', mood:'happy', async load(){
   const a = await echoAgent(text).catch(e => { console.warn('agent:', e.message); return null; });
   return a ? { reply: a.text, cloud: true } : askRule(text).load();

@@ -34,7 +34,7 @@ ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-
 r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
 ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
 r = await api('/api/stats');
-ok(r.status === 200 && r.j.schema === 2, 'stats + schema', JSON.stringify(r.j));
+ok(r.status === 200 && r.j.schema === 3, 'stats + schema', JSON.stringify(r.j));
 const ws = await socket('pc-test');
 ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
 let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
@@ -120,6 +120,29 @@ if (!LIGHT) {
   r = await api('/api/activity/summary?from=' + (t - 1000));
   ok((r.j.apps.find(a => a.app === 'AutoCAD') || {}).secs >= 900 && r.j.projects[0].project === 'Vivienda Rimac.dwg' && r.j.now.some(n => n.app === 'Revit'), 'activity summary', JSON.stringify(r.j));
 
+  // --- analytics, focus, goals
+  r = await api('/api/focus', { method: 'POST', device: 'pc-test', body: { label: 'Tesis', start: t - 1500e3, end: t, planned: 1500, completed: true } });
+  ok(r.status === 200 && r.j.ok, 'focus session stored');
+  ok((await api('/api/focus', { method: 'POST', body: {} })).status === 400, 'focus without times -> 400');
+  await api('/api/sync', { method: 'POST', body: { changes: { settings: [{ id: 'goals', value: { dailyWorkHours: 4, projects: { 'Vivienda Rimac.dwg': 10 } }, updated: Date.now() }] } } });
+  r = await api('/api/analytics?days=7');
+  const ac = r.j && r.j.apps.find(a => a.app === 'AutoCAD');
+  ok(r.status === 200 && ac && ac.cat === 'trabajo' && r.j.today.work >= 900 && r.j.today.efficiency > 0 && r.j.today.focusSessions >= 1
+     && r.j.hours.length === 24 && r.j.daily.length >= 1 && r.j.today.goalWork !== null && (r.j.projects.find(p => p.project === 'Vivienda Rimac.dwg') || {}).goal === 36000,
+     'analytics', JSON.stringify(r.j).slice(0, 600));
+
+  // --- power: from anywhere to the PC; "turn it on" goes to the Echo, which sends Wake-on-LAN at home
+  const echo = await socket('echo-test');
+  r = await api('/api/pc-power', { method: 'POST', device: 'phone-test', body: { action: 'shutdown' } });
+  await wait(300);
+  ok(r.status === 200 && r.j.pcOnline && ws.events.some(e => e.type === 'pc-power' && e.action === 'shutdown'), 'pc-power reaches the PC', JSON.stringify(r.j));
+  ok((await api('/api/pc-power', { method: 'POST', body: { action: 'format-c' } })).status === 400, 'unknown power action -> 400');
+  await api('/api/sync', { method: 'POST', body: { changes: { settings: [{ id: 'pc', value: { mac: '24-4B-FE-00-00-01', broadcast: '192.168.1.255' }, updated: Date.now() }] } } });
+  r = await api('/api/wake-pc', { method: 'POST', device: 'phone-test' });
+  await wait(300);
+  ok(r.status === 200 && r.j.echoOnline && echo.events.some(e => e.type === 'wake-pc' && e.mac === '24-4B-FE-00-00-01'), 'wake-pc reaches the Echo', JSON.stringify(r.j));
+  echo.ws.close();
+
   // --- agent: the model asks the device to run a tool, then answers with the result
   const tools = [{ name: 'get_battery', description: 'Devuelve el porcentaje de batería de la PC', parameters: { type: 'object', properties: {} } }];
   r = await api('/api/agent', { method: 'POST', device: 'pc-test', body: { text: '¿Cuánta batería tiene mi PC? Usa la herramienta.', tools } });
@@ -132,6 +155,17 @@ if (!LIGHT) {
   ok((await api('/api/agent', { method: 'POST', body: {} })).status === 400, 'agent without input -> 400');
   r = await api('/api/ask', { method: 'POST', device: 'echo-test', body: { text: '¿En qué proyecto estuve trabajando hoy en AutoCAD?' } });
   ok(/rimac|rímac|vivienda/i.test(r.j.reply || ''), 'ask knows what you did on the PC', r.j.reply);
+}
+
+if (!LIGHT) {
+  r = await api('/api/insights?fresh=1');
+  ok(r.status === 200 && Array.isArray(r.j.lines) && r.j.lines.length >= 1, 'insights', JSON.stringify(r.j).slice(0, 300));
+  // learning: a durable fact said in passing becomes a memory, on its own
+  const v0 = (await api('/api/stats')).j.v, pet = 'Michi' + Math.random().toString(36).slice(2, 6);
+  await api('/api/ask', { method: 'POST', device: 'pc-test', body: { text: `Por cierto, mi nuevo gato se llama ${pet} y es naranja.` } });
+  let learned = false;
+  for (let i = 0; i < 20 && !learned; i++) { await wait(500); learned = (await api('/api/sync?since=' + v0)).j.changes.memories.some(m => String(m.source).startsWith('auto:') && m.text.includes(pet)); }
+  ok(learned, 'learns facts on its own');
 }
 
 // --- ask: real Gemini call that must use the memory

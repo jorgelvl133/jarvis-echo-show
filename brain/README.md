@@ -39,7 +39,17 @@ Todas las rutas son `/api/...` y van con `Authorization: Bearer <BRAIN_KEY>` y `
 | `POST /api/say` `{text, to:'echo'}` | Que el Echo diga algo en voz alta |
 | `POST /api/pair/new` → `{code}` / `POST /api/pair/claim` `{code}` → `{key}` | Vincular un dispositivo (código de 6 dígitos, 5 minutos, 5 intentos) |
 | `GET /api/stats` | Conteos, dispositivos, tamaño de la base |
-| `GET /api/ws` (subprotocolo `['jarvis', clave]`) | Eventos en vivo: `changes`, `say`, `messages`, `paired` |
+| `POST /api/agent` `{text, tools, image?, audio?}` / `{session, results}` | Jarvis con herramientas del dispositivo (modelo más listo si hay imagen, audio o una pregunta de análisis) |
+| `POST /api/activity` / `GET /api/activity/summary` | Lo que haces en la PC (la app de PC lo envía cada minuto) |
+| `GET /api/analytics?days=7` | Panel: horas por día y tipo (trabajo, comunicación, navegación, ocio, otros), eficiencia, bloques de enfoque, racha, mejor hora, apps, proyectos con metas (setting `goals`), tareas abiertas. Categorías propias: setting `categories` `{regex: categoría}` |
+| `GET /api/insights[?fresh=1]` | 3 a 5 observaciones de Jarvis sobre tu semana (se guardan 30 min) |
+| `POST /api/focus` `{label, start, end, planned, completed}` | Un bloque de enfoque terminado |
+| `POST /api/pc-ask` `{text}` | Que la PC lo haga con sus herramientas y responda en el Echo |
+| `POST /api/pc-power` `{action: shutdown\|restart\|sleep\|lock\|cancel}` | Energía de la PC desde cualquier lado (apagar y reiniciar esperan 30 s, cancelables) |
+| `POST /api/wake-pc` | Prender la PC: el Echo (en la misma red) envía Wake-on-LAN con la tarjeta que la PC registró (setting `pc`) |
+| `GET /api/ws` (subprotocolo `['jarvis', clave]`) | Eventos en vivo: `changes`, `say`, `messages`, `paired`, `pc-ask`, `pc-power`, `wake-pc`, `analytics` |
+
+Jarvis también **aprende solo**: después de cada respuesta extrae datos duraderos que dijiste de pasada (gustos, personas, proyectos, metas) y los guarda como memorias `auto:` sin duplicar; nunca contraseñas, claves, tarjetas ni salud.
 
 ## Desarrollo
 
