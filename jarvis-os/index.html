@@ -1404,6 +1404,7 @@ const jarvisVoice = {
   gError(code){ // 6 = nothing said, 7 = not understood; anything else (network, busy, permission): Vosk for a while
     if (!GOOGLE.on) return;
     GOOGLE.on = false; console.warn('voice: google error', code);
+    if (code === -2) return; // Google still starting (just rebooted): Vosk takes this command, Google the next one
     if (code !== 6 && code !== 7) { // still awake: full Vosk takes the command (say it again)
       GOOGLE.offUntil = Date.now() + 10 * 60000;
       caption('Sin internet: repítemelo', 'you'); return;

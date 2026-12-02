@@ -177,6 +177,14 @@ public class MainActivity extends Activity {
     /* ---------------- the command after "Jarvis": Google's recognizer (online, far more accurate) ---------------- */
 
     private SpeechRecognizer google;
+    // After a reboot the Google app takes 20+ s to start and its first session may never call back, which left
+    // Vosk paused (Jarvis deaf). Not ready in 3.5 s, or no answer in 15 s: give up, Vosk takes this command.
+    private final Handler gWatch = new Handler(android.os.Looper.getMainLooper());
+    private final Runnable gGiveUp = new Runnable() { public void run() {
+        android.util.Log.i("ear", "google timeout");
+        if (google != null) { google.destroy(); google = null; } // a fresh one next time
+        resumeMic(); js("jarvisVoice.gError(-2)");
+    } };
 
     /** Vosk stays the offline ear for "Jarvis"; what follows goes to Google. The page falls back to Vosk on errors. */
     private void listenCommand() {
@@ -185,10 +193,10 @@ public class MainActivity extends Activity {
         if (google == null) {
             google = SpeechRecognizer.createSpeechRecognizer(this);
             google.setRecognitionListener(new android.speech.RecognitionListener() {
-                public void onReadyForSpeech(Bundle b) { js("jarvisVoice.gReady()"); }
+                public void onReadyForSpeech(Bundle b) { gWatch.removeCallbacks(gGiveUp); gWatch.postDelayed(gGiveUp, 15000); js("jarvisVoice.gReady()"); }
                 public void onPartialResults(Bundle b) { js("jarvisVoice.gPartial(" + JSONObject.quote(first(b)) + ")"); }
-                public void onResults(Bundle b) { android.util.Log.i("ear", "google: " + first(b)); resumeMic(); js("jarvisVoice.gResult(" + JSONObject.quote(first(b)) + ")"); }
-                public void onError(int e) { android.util.Log.i("ear", "google error " + e); resumeMic(); js("jarvisVoice.gError(" + e + ")"); }
+                public void onResults(Bundle b) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google: " + first(b)); resumeMic(); js("jarvisVoice.gResult(" + JSONObject.quote(first(b)) + ")"); }
+                public void onError(int e) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google error " + e); resumeMic(); js("jarvisVoice.gError(" + e + ")"); }
                 public void onBeginningOfSpeech() { }
                 public void onRmsChanged(float db) { }
                 public void onBufferReceived(byte[] b) { }
@@ -197,6 +205,7 @@ public class MainActivity extends Activity {
             });
         }
         google.cancel(); // a session still open would answer "busy"
+        gWatch.removeCallbacks(gGiveUp); gWatch.postDelayed(gGiveUp, 3500);
         google.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-PE")
@@ -460,6 +469,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (speech != null) speech.shutdown();
+        gWatch.removeCallbacksAndMessages(null);
         if (google != null) google.destroy();
         if (tts != null) tts.shutdown();
         super.onDestroy();
