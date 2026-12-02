@@ -34,7 +34,7 @@ ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-
 r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
 ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
 r = await api('/api/stats');
-ok(r.status === 200 && r.j.schema === 3, 'stats + schema', JSON.stringify(r.j));
+ok(r.status === 200 && r.j.schema === 4, 'stats + schema', JSON.stringify(r.j));
 const ws = await socket('pc-test');
 ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
 let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
@@ -125,7 +125,14 @@ if (!LIGHT) {
   ok(r.status === 200 && r.j.ok, 'focus session stored');
   ok((await api('/api/focus', { method: 'POST', body: {} })).status === 400, 'focus without times -> 400');
   await api('/api/sync', { method: 'POST', body: { changes: { settings: [{ id: 'goals', value: { dailyWorkHours: 4, projects: { 'Vivienda Rimac.dwg': 10 } }, updated: Date.now() }] } } });
+  const e0 = (await api('/api/analytics?days=1')).j.energy;
+  await api('/api/energy', { method: 'POST', device: 'pc-test', body: { wh: 120, watts: 95.5, parts: { cpu: 30, gpu: 20 } } });
+  await api('/api/energy', { method: 'POST', device: 'echo-test', body: { wh: 6, watts: 3.1, state: 'awake' } });
+  ok((await api('/api/energy', { method: 'POST', body: { wh: -5 } })).status === 400, 'negative energy -> 400');
   r = await api('/api/analytics?days=7');
+  const en = r.j && r.j.energy;
+  ok(en && en.today.pc - e0.today.pc === 120 && en.today.echo - e0.today.echo === 6 && en.tariff.perKwh > 0 && en.today.cost >= +(0.126 * en.tariff.perKwh).toFixed(2) - 0.01
+     && en.live.some(x => x.device === 'pc-test' && x.watts === 95.5) && en.month.projectedCost >= en.month.cost, 'energy and cost', JSON.stringify(en).slice(0, 400));
   const ac = r.j && r.j.apps.find(a => a.app === 'AutoCAD');
   ok(r.status === 200 && ac && ac.cat === 'trabajo' && r.j.today.work >= 900 && r.j.today.efficiency > 0 && r.j.today.focusSessions >= 1
      && r.j.hours.length === 24 && r.j.daily.length >= 1 && r.j.today.goalWork !== null && (r.j.projects.find(p => p.project === 'Vivienda Rimac.dwg') || {}).goal === 36000,

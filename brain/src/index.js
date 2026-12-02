@@ -61,6 +61,9 @@ const MIGRATIONS = [
        planned INTEGER, completed INTEGER NOT NULL DEFAULT 0)`,
     `CREATE INDEX focus_start ON focus(start)`,
   ],
+  [ // 4: electricity per device and day (Wh), for "¿cuánto gasté de luz?"
+    `CREATE TABLE energy (device TEXT NOT NULL, day TEXT NOT NULL, wh REAL NOT NULL DEFAULT 0, PRIMARY KEY (device, day))`,
+  ],
 ];
 // deeper thinking (analysis, plans, images, voice) at low thinking effort: ~5 s. Measured Dec 2026: 3.5-flash ~30 s, flash-latest often 503.
 const MODELS_SMART = ['gemini-3-flash-preview', 'gemini-flash-lite-latest'];
@@ -72,6 +75,8 @@ const CATEGORIES = [
   ['trabajo', /autocad|revit|sketchup|lumion|enscape|twinmotion|rhino|archicad|3ds max|blender|word|excel|powerpoint|acrobat|\.pdf|\.docx?|vs code|visual studio|terminal|powershell|consola|claude|chatgpt|gemini|notion|obsidian|photoshop|illustrator|indesign|cura|prusaslicer|bambu|orcaslicer|tesis|\.dwg|\.rvt|\.skp/i],
   ['navegación', /chrome|edge|firefox|brave|opera|explorador/i],
 ];
+// Lima residential tariff (BT5B, 31-140 kWh block): Pluz Nov 2026 63.18 ctm/kWh + 18% IGV. Editable: setting "tariff" {perKwh}.
+const TARIFF_DEFAULT = { perKwh: 0.75, currency: 'S/', note: 'BT5B Lima, con IGV' };
 const AGENT_STEPS = 8;      // tool calls per question, at most
 const SESSION_MS = 5 * 60000; // an agent conversation waiting for a device's tool results expires after this
 
@@ -167,6 +172,7 @@ export class Brain extends DurableObject {
         case '/api/analytics': return json(this.analytics(Number(url.searchParams.get('days') || 7)));
         case '/api/insights': return json(await this.insights(url.searchParams.get('fresh') === '1'));
         case '/api/focus': return json(this.addFocus(body, device));
+        case '/api/energy': return json(this.addEnergy(body, device));
         case '/api/pair/new': return json(this.pairNew());
         case '/api/pair/claim': return json(...this.pairClaim(body));
         case '/api/stats': return json(this.stats());
@@ -298,6 +304,40 @@ export class Brain extends DurableObject {
     return { ok: true, echoOnline: echos.length > 0, pcOnline };
   }
 
+  /** A device reports the energy it used since its last report (Wh) and what it draws now (W). */
+  addEnergy(body, device) {
+    const wh = Number(body.wh), at = Number(body.at) || Date.now();
+    if (!(wh >= 0 && wh < 5000)) throw Object.assign(new Error('wh: 0..5000'), { status: 400 });
+    const tz = this.settingsMap().tz || TZ_DEFAULT;
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
+    if (wh > 0) this.sql.exec(`INSERT INTO energy (device, day, wh) VALUES (?, ?, ?) ON CONFLICT(device, day) DO UPDATE SET wh = wh + excluded.wh`, device, day, wh);
+    if (Number.isFinite(Number(body.watts))) this.setMeta('watts:' + device, JSON.stringify({ watts: Math.round(Number(body.watts) * 10) / 10, parts: body.parts || null, state: body.state ? String(body.state).slice(0, 20) : null, at: Date.now() }));
+    return { ok: true, day };
+  }
+
+  /** Energy and its cost: today, this month (and where it's heading), per day and per device, plus what each draws now. */
+  energy(tz, days) {
+    const s = this.settingsMap(), tariff = { ...TARIFF_DEFAULT, ...(s.tariff || {}) };
+    const fmt = t => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(t);
+    const today = fmt(Date.now()), month = today.slice(0, 7), from = fmt(Date.now() - (days - 1) * 86400e3);
+    const rows = this.sql.exec(`SELECT device, day, wh FROM energy WHERE day >= ? OR day >= ? ORDER BY day`, from, month + '-01').toArray();
+    const kind = d => d.startsWith('echo') ? 'echo' : d.startsWith('pc') ? 'pc' : 'otro';
+    const cost = wh => Math.round(wh / 1000 * tariff.perKwh * 100) / 100;
+    const daily = {}, todayBy = { pc: 0, echo: 0, otro: 0 }; let monthWh = 0;
+    for (const r of rows) {
+      if (r.day >= from) { const d = daily[r.day] ||= { date: r.day, pc: 0, echo: 0, otro: 0 }; d[kind(r.device)] += r.wh; }
+      if (r.day.startsWith(month)) monthWh += r.wh;
+      if (r.day === today) todayBy[kind(r.device)] += r.wh;
+    }
+    const dayOfMonth = Number(today.slice(8)), daysInMonth = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0).getDate();
+    const live = this.sql.exec(`SELECT k, val FROM meta WHERE k LIKE 'watts:%'`).toArray().map(r => { try { return { device: r.k.slice(6), kind: kind(r.k.slice(6)), ...JSON.parse(r.val) }; } catch { return null; } })
+      .filter(x => x && Date.now() - x.at < 15 * 60000);
+    const todayWh = todayBy.pc + todayBy.echo + todayBy.otro;
+    return { tariff, today: { wh: Math.round(todayWh), cost: cost(todayWh), pc: Math.round(todayBy.pc), echo: Math.round(todayBy.echo) },
+      month: { wh: Math.round(monthWh), cost: cost(monthWh), projectedCost: cost(monthWh / Math.max(1, dayOfMonth) * daysInMonth), days: dayOfMonth, daysInMonth },
+      daily: Object.values(daily).map(d => ({ ...d, cost: cost(d.pc + d.echo + d.otro) })), live };
+  }
+
   addFocus(body, device) {
     const start = Math.floor(Number(body.start)), end = Math.floor(Number(body.end));
     if (!(start > 0 && end >= start)) throw Object.assign(new Error('start/end required'), { status: 400 });
@@ -366,6 +406,7 @@ export class Brain extends DurableObject {
       projects: Object.values(projects).sort((a, b) => b.secs - a.secs).slice(0, 12).map(p => ({ ...p, days: p.days.size,
         goal: goals.projects && goals.projects[p.project] ? goals.projects[p.project] * 3600 : null })),
       hours, bestHour: hours.indexOf(Math.max(...hours)), streak, focus: focus.slice(0, 20), goals, openTasks,
+      energy: this.energy(tz, days),
       weekEfficiency: eff(list.filter(x => x.date >= dayOf(today0 - 6 * 86400e3)).reduce((a, x) => ({ total: a.total + x.total, trabajo: a.trabajo + x.trabajo }), { total: 0, trabajo: 0 })),
     };
   }
@@ -575,6 +616,10 @@ export class Brain extends DurableObject {
         `${a.today.focusBlocks} bloques de enfoque, racha de ${a.streak} días con 1 h o más de trabajo, mejor hora ${a.bestHour}:00` +
         (a.goals.dailyWorkHours ? `, meta diaria ${a.goals.dailyWorkHours} h (${a.today.goalWork}%)` : '') + '. Úsalo si pregunta por su tiempo, progreso o eficiencia.';
       if (!a.today.total && !a.daily.length) line = '';
+      const e = a.energy, kwh = x => (x / 1000).toFixed(2);
+      if (e.month.wh) line += ` Luz (estimada, ${e.tariff.currency} ${e.tariff.perKwh}/kWh): hoy ${kwh(e.today.wh)} kWh = ${e.tariff.currency} ${e.today.cost.toFixed(2)} (PC ${kwh(e.today.pc)} kWh, Echo ${kwh(e.today.echo)} kWh); ` +
+        `este mes ${kwh(e.month.wh)} kWh = ${e.tariff.currency} ${e.month.cost.toFixed(2)}, va para ${e.tariff.currency} ${e.month.projectedCost.toFixed(2)} al mes` +
+        (e.live.length ? '; ahora consumen ' + e.live.map(x => `${x.kind === 'pc' ? 'la PC' : 'el Echo'} ${x.watts} W`).join(', ') : '') + '.';
     } catch (e) { console.error('stats', e.message); }
     this._stats = { at: Date.now(), line };
     return line;

@@ -981,6 +981,22 @@ setInterval(() => {
   else if (!napping && S.faceAt && away > 5 * 60000) nap(true);
 }, 20000);
 
+/* Electricity: an estimate from what the Echo is doing (Echo Show 5 at the wall: ~1.8 W black screen, up to ~4 W bright
+   with music), added up every 30 s and sent to the brain every 5 min, which turns it into soles. */
+const ECHO_W = () => { const music = !!host('musicActive');
+  const b = S.bright == null || S.bright < 0 ? .6 : Math.min(1, S.bright); // -1 = the system's own brightness
+  return (deep ? 1.8 : napping ? 2.3 : 2.4 + 1.2 * b) + (music ? .8 : 0); };
+const energy = { wh: 0, last: Date.now(), w: 0 };
+setInterval(() => {
+  const now = Date.now(), w = ECHO_W(), dt = Math.min(120, (now - energy.last) / 1000);
+  energy.wh += w * dt / 3600; energy.last = now; energy.w = w;
+}, 30000);
+setInterval(async () => {
+  if (!cloudOn()) return;
+  const wh = Math.round(energy.wh * 100) / 100; energy.wh = 0;
+  try { await cloudApi('/api/energy', { wh, watts: Math.round(energy.w * 10) / 10, state: deep ? 'deep' : napping ? 'nap' : 'awake' }); } catch { energy.wh += wh; }
+}, 5 * 60000);
+
 /* ======================= TIMERS, ALARMS, REMINDERS ======================= */
 // shortcut: they ring only while the Jarvis app is in front (WebView timers pause in other apps); move to Android AlarmManager if that matters.
 const KIND = { timer:{ name:'Temporizador', c:'#5ee7ff', ico:'⏱' }, alarm:{ name:'Alarma', c:'#ff6b35', ico:'⏰' },

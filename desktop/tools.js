@@ -216,14 +216,15 @@ TOOLS.power = {
   run: ({ action }) => power(action),
 };
 TOOLS.get_analytics = {
-  description: 'Su analítica de productividad: horas de trabajo/ocio por día, eficiencia (% del tiempo en trabajo), bloques de enfoque, racha, mejor hora, apps y proyectos con metas, tareas. days: 1 a 30.',
+  description: 'Su analítica de productividad y luz: horas de trabajo/ocio por día, eficiencia (% del tiempo en trabajo), bloques de enfoque, racha, mejor hora, apps y proyectos con metas, tareas, y energía de la PC y el Echo en kWh y soles (estimada). days: 1 a 30.',
   parameters: { type: 'object', properties: { days: { type: 'integer' } } },
   async run({ days = 7 }, ctx) {
     const a = await ctx.api('/api/analytics?days=' + Math.min(30, Math.max(1, days | 0 || 7))), h = x => Math.round(x / 360) / 10;
     return { hoy: { ...a.today, total_h: h(a.today.total), work_h: h(a.today.work) }, semana_eficiencia: a.weekEfficiency, racha_dias: a.streak, mejor_hora: a.bestHour,
       dias: a.daily.map(d => ({ fecha: d.date, trabajo_h: h(d.trabajo), ocio_h: h(d.ocio), comunicacion_h: h(d['comunicación']), eficiencia: d.efficiency })),
       apps: a.apps.slice(0, 8).map(x => ({ app: x.app, h: h(x.secs), tipo: x.cat })), proyectos: a.projects.slice(0, 8).map(p => ({ proyecto: p.project, h: h(p.secs), meta_h: p.goal ? h(p.goal) : null })),
-      metas: a.goals, enfoque_reciente: a.focus.slice(0, 5), tareas_abiertas: a.openTasks.slice(0, 10).map(t => t.text) };
+      metas: a.goals, enfoque_reciente: a.focus.slice(0, 5),
+      energia_estimada: { tarifa: a.energy.tariff, hoy: a.energy.today, mes: a.energy.month, ahora: a.energy.live.map(x => ({ equipo: x.kind, watts: x.watts })) }, tareas_abiertas: a.openTasks.slice(0, 10).map(t => t.text) };
   },
 };
 TOOLS.set_goal = {

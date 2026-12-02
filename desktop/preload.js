@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   brain: (p, body) => ipcRenderer.invoke('brain', p, body),
   power: a => ipcRenderer.invoke('power', a),
   focus: a => ipcRenderer.invoke('focus', a),
+  energy: () => ipcRenderer.invoke('energy'),
   openDashboard: () => ipcRenderer.send('open-dashboard'),
   dashHide: () => ipcRenderer.send('dash-hide'),
   dashMin: () => ipcRenderer.send('dash-min'),

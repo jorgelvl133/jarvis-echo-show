@@ -1,6 +1,7 @@
 // Jarvis's face for the PC: the Echo's squircle eyes, in a faint glass frame. Springs for motion, blinks,
 // moods. Draws only while something moves (cheap when idle). Use: const face = Eyes(canvas); face.mood('thinking'); face.look(x, y)
-function Eyes(cv, { frame = true, fps = 24 } = {}) {
+function Eyes(cv, { frame = true, fps = 24, scale = 1 } = {}) {
+  // scale < 1 leaves a margin inside the canvas: the face moves toward the mouse and must never touch the window's edge
   // A transparent always-on-top window is painted by the CPU on Windows: draw only when something changes, ≤ fps.
   let lastDraw = 0;
   const ctx = cv.getContext('2d');
@@ -24,9 +25,11 @@ function Eyes(cv, { frame = true, fps = 24 } = {}) {
       const x = Math.sign(c) * Math.pow(Math.abs(c), e) * w / 2, y = Math.sign(s) * Math.pow(Math.abs(s), e) * h / 2; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
     ctx.closePath(); void r;
   }
+  const frameBox = (W, H) => ({ x: W / 2 + P.lx * .12 * W, y: H / 2 + P.ly * .1 * H, w: W * .88, h: H * .66 });
   function frameDraw(W, H) {
-    ctx.save(); ctx.translate(W / 2 + P.lx * .12 * W, H / 2 + P.ly * .1 * H);
-    const fw = W * .88, fh = H * .66; sq(fw, fh);
+    const b = frameBox(W, H);
+    ctx.save(); ctx.translate(b.x, b.y);
+    const fw = b.w, fh = b.h; sq(fw, fh);
     const f = ctx.createLinearGradient(0, -fh / 2, 0, fh / 2);
     f.addColorStop(0, 'rgba(30,33,42,.92)'); f.addColorStop(1, 'rgba(12,13,17,.92)'); // the bubble needs a body: it floats over any window
     ctx.fillStyle = f; ctx.fill();
@@ -64,12 +67,18 @@ function Eyes(cv, { frame = true, fps = 24 } = {}) {
     lastDraw = now;
     const W = cv.width, H = cv.height, c = col.map(Math.round).join(',');
     ctx.clearRect(0, 0, W, H);
-    if (frame) frameDraw(W, H);
+    ctx.save();
+    if (scale !== 1) { ctx.translate(W / 2, H / 2); ctx.scale(scale, scale); ctx.translate(-W / 2, -H / 2); }
+    if (frame) { // the eyes and their glow stay inside the glass: nothing spills out and gets sliced by the window
+      frameDraw(W, H);
+      const b = frameBox(W, H); ctx.save(); ctx.translate(b.x, b.y); sq(b.w - 2, b.h - 2); ctx.restore(); ctx.clip();
+    }
     const cx = W / 2 + P.lx * .16 * W, cy = H / 2 + P.ly * .12 * H - amp * 2;
     const w = P.w * W, h = Math.max(2, P.h * H * (1 - .94 * Math.min(1, Math.max(0, P.B))) * (1 - amp * .12));
     eye(cx - w * .62, cy, w, h, P.lid, P.bot, c, P.glow);
     eye(cx + w * .62, cy, w, h, P.lidR, P.bot, c, P.glow);
     if (m === 'thinking') for (let i = 0; i < 3; i++) { const a = .3 + .7 * Math.max(0, Math.sin(now / 160 - i * .9)); ctx.fillStyle = `rgba(${c},${a})`; ctx.beginPath(); ctx.arc(W / 2 + (i - 1) * W * .06, H * .74, W * .018, 0, 7); ctx.fill(); }
+    ctx.restore();
   }
   requestAnimationFrame(step);
   return {

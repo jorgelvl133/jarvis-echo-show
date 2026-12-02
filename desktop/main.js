@@ -1,10 +1,11 @@
 // Jarvis for the PC. A floating face (always at hand), a glass chat panel (Ctrl+Shift+Space), voice (Ctrl+Shift+J),
 // tools to act on the PC (tools.js), activity tracking (tracker.js) and a live link to the cloud brain.
 // The brain key lives only here, encrypted with Windows' own protection (safeStorage); the windows never see it.
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, dialog, safeStorage, session, nativeImage, Notification, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, dialog, safeStorage, session, nativeImage, Notification, shell, powerMonitor } = require('electron');
 const path = require('path'), fs = require('fs'), os = require('os');
 const tools = require('./tools');
 const { Tracker } = require('./tracker');
+const { EnergyMeter } = require('./energy');
 
 const BRAIN = 'https://jarvis-brain.jorgelvl133.workers.dev';
 const DEVICE = 'pc-' + os.hostname().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
@@ -53,7 +54,8 @@ const state = () => ({ paired: !!KEY, paused: settings.paused, device: DEVICE, l
 
 function createBubble() {
   const wa = screen.getPrimaryDisplay().workArea, size = 132;
-  const pos = settings.bubblePos || { x: wa.x + wa.width - size - 24, y: wa.y + wa.height - size - 24 };
+  if (settings.bubbleV !== 2) { settings.bubblePos = null; settings.bubbleV = 2; saveSettings(); } // v0.3: smaller face, back to the corner once
+  const pos = settings.bubblePos || { x: wa.x + wa.width - size - 6, y: wa.y + wa.height - size - 6 };
   bubble = new BrowserWindow({ width: size, height: size, x: pos.x, y: pos.y, frame: false, transparent: true, resizable: false, skipTaskbar: true,
     alwaysOnTop: true, hasShadow: false, focusable: false, show: false, webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   bubble.setAlwaysOnTop(true, 'floating');
@@ -248,7 +250,11 @@ setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); }
 
 /* ---------- activity ---------- */
 const tracker = new Tracker({ send: body => api('/api/activity', body), exclude: settings.exclude });
-function onPaired() { send('state', state()); connect(); tracker.setPaused(settings.paused); tracker.start(); reportNetwork(); setInterval(reportNetwork, 30 * 60000); }
+let meter = null;
+function onPaired() {
+  send('state', state()); connect(); tracker.setPaused(settings.paused); tracker.start(); reportNetwork(); setInterval(reportNetwork, 30 * 60000);
+  if (!meter) { meter = new EnergyMeter({ send: body => api('/api/energy', body), idleState: s => powerMonitor.getSystemIdleState(s), config: settings.energy || {} }); meter.start(); }
+}
 
 /* ---------- IPC from the windows ---------- */
 ipcMain.handle('ask', (_e, a) => ask(a || {}));
@@ -268,6 +274,7 @@ ipcMain.handle('brain', (_e, p, body) => { if (!BRAIN_OK.test(String(p))) throw 
 ipcMain.handle('power', (_e, a) => doPower(String(a)));
 ipcMain.handle('focus', (_e, a) => a && a.action === 'start' ? focusApi.start(Math.min(180, Math.max(1, a.minutes | 0)), String(a.label || '')) : a && a.action === 'stop' ? focusApi.stop(false) : focusState());
 ipcMain.on('open-dashboard', () => showDashboard());
+ipcMain.handle('energy', () => meter ? meter.state() : null);
 ipcMain.on('dash-hide', () => dash && dash.close());
 ipcMain.on('dash-min', () => dash && dash.minimize());
 ipcMain.on('chat', (_e, text) => showPanel(false, () => send('chat', String(text)))); // "ask Jarvis about this" from the dashboard
@@ -282,9 +289,12 @@ app.whenReady().then(() => {
   globalShortcut.register(VOICEKEY, startVoice);
   globalShortcut.register(DASHKEY, showDashboard);
   if (process.argv.includes('--dashboard')) showDashboard();
+  powerMonitor.on('suspend', () => meter && meter.flush());
+  powerMonitor.on('resume', () => meter && meter.resume());
   // test hook: --shot=file.png saves the dashboard as you'd see it
   const shot = process.argv.find(a => a.startsWith('--shot='));
-  if (shot) { showDashboard(); setTimeout(async () => { fs.writeFileSync(shot.slice(7), (await dash.webContents.capturePage()).toPNG()); console.log('SHOT-OK'); }, 9000); }
+  if (shot) { showDashboard(); setTimeout(async () => { if (process.argv.includes('--scroll')) { await dash.webContents.executeJavaScript("document.querySelector('main').scrollTop = 1e9"); await new Promise(r => setTimeout(r, 400)); }
+    fs.writeFileSync(shot.slice(7), (await dash.webContents.capturePage()).toPNG()); console.log('SHOT-OK'); }, 9000); }
   const pair = process.argv.find(a => a.startsWith('--pair='));
   if (pair && !KEY) claim(pair.slice(7)).catch(e => dialog.showErrorBox('Jarvis', 'No se pudo vincular: ' + e.message));
   if (KEY) onPaired();
@@ -298,5 +308,5 @@ app.whenReady().then(() => {
   }, 4000);
 });
 app.on('second-instance', () => showPanel());
-app.on('will-quit', () => { globalShortcut.unregisterAll(); tracker.stop(); });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); tracker.stop(); if (meter) meter.stop(); });
 app.on('window-all-closed', () => { /* keep living in the tray */ });

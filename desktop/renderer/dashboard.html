@@ -83,6 +83,12 @@ table.t th{color:var(--muted);font-weight:500}
 #tip{position:fixed;pointer-events:none;z-index:9;padding:7px 10px;border-radius:10px;background:rgba(20,21,27,.96);border:1px solid var(--line);font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.4);display:none;white-space:nowrap}
 #tip b{display:block;margin-bottom:2px}
 #tip .r{display:flex;gap:8px;justify-content:space-between}#tip .r i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
+.energy{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:18px;align-items:center}
+.en-nums{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.en-nums .lbl{color:var(--muted);font-size:12px}
+.en-nums .v{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}.en-nums .v small{font-size:13px;color:var(--muted);font-weight:500;margin-left:3px}
+.en-nums .s{color:var(--muted);font-size:12px}
+#eSvg{width:100%;height:120px;display:block}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);padding:9px 14px;border-radius:12px;background:rgba(20,21,27,.96);border:1px solid var(--line);display:none;align-items:center;gap:10px;z-index:9}
 [hidden]{display:none!important}
 </style></head>
@@ -151,6 +157,20 @@ table.t th{color:var(--muted);font-weight:500}
     <div id="ins"><div class="empty">Pensando en tu semana…</div></div>
     <div class="asks" id="asks"></div>
   </section>
+
+  <section class="card" style="grid-column:span 12">
+    <h2>Luz: cuánto consumen y cuánto te cuestan<span class="sp"></span>
+      <span class="goal" style="font-weight:400">Tarifa <input id="tariffIn" type="number" min="0.1" max="3" step="0.01" style="width:58px" title="Soles por kWh, con IGV (mira tu recibo)"> S/ por kWh</span></h2>
+    <div class="energy">
+      <div class="en-nums">
+        <div><div class="lbl">Ahora</div><div class="v" id="eNow">–</div><div class="s" id="eNowS"></div></div>
+        <div><div class="lbl">Hoy</div><div class="v" id="eToday">–</div><div class="s" id="eTodayS"></div></div>
+        <div><div class="lbl">Este mes</div><div class="v" id="eMonth">–</div><div class="s" id="eMonthS"></div></div>
+      </div>
+      <div class="en-chart"><svg id="eSvg" role="img" aria-label="Gasto de luz por día, PC y Echo"></svg>
+        <div class="legend"><span><i style="background:var(--c1)"></i>PC</span><span><i style="background:var(--c2)"></i>Echo</span><span style="margin-left:auto;color:var(--faint)">estimado: la PC mide su tarjeta gráfica y calcula el resto; el Echo según su pantalla</span></div></div>
+    </div>
+  </section>
 </main>
 </div>
 <div id="tip"></div>
@@ -203,8 +223,52 @@ function render() {
   $('#kStreak').innerHTML = `${A.streak}<small>${A.streak === 1 ? 'día' : 'días'}</small>`;
   $('#kTasks').innerHTML = `${t.tasksDone}<small>hechas hoy</small>`;
   $('#kTasksS').textContent = `${t.tasksOpen} pendientes`;
-  drawDays(); drawHeat(); drawProjects(); drawApps(); drawTasks();
+  drawDays(); drawHeat(); drawProjects(); drawApps(); drawTasks(); drawEnergy();
 }
+
+/* ---------- electricity: watts now, kWh and soles today / this month, cost per day ---------- */
+const kwh = wh => (wh / 1000).toFixed(wh < 10000 ? 2 : 1);
+let pcLive = null;
+function drawEnergy() {
+  const E = A.energy; if (!E) return;
+  const cur = E.tariff.currency || 'S/', money = v => `${cur} ${v.toFixed(2)}`;
+  if (document.activeElement !== $('#tariffIn')) $('#tariffIn').value = E.tariff.perKwh;
+  const echo = E.live.find(x => x.kind === 'echo'), pc = pcLive || E.live.find(x => x.kind === 'pc');
+  $('#eNow').innerHTML = pc || echo ? `${Math.round((pc ? pc.watts : 0) + (echo ? echo.watts : 0))}<small>W</small>` : '–';
+  $('#eNowS').textContent = [pc && `PC ${Math.round(pc.watts)} W`, echo && `Echo ${echo.watts} W${echo.state === 'deep' ? ' (durmiendo)' : ''}`].filter(Boolean).join(' · ') || 'sin datos todavía';
+  $('#eNowS').title = pc && pc.parts ? `CPU ${pc.parts.cpu} W · tarjeta gráfica ${pc.parts.gpu} W · placa, RAM y discos ${pc.parts.rest} W · monitor ${pc.parts.monitor} W · pérdida de la fuente ${pc.parts.psuLoss} W` : '';
+  $('#eToday').innerHTML = `${money(E.today.cost).replace(cur + ' ', cur + '&nbsp;')}`;
+  $('#eTodayS').textContent = `${kwh(E.today.wh)} kWh · PC ${kwh(E.today.pc)} · Echo ${kwh(E.today.echo)}`;
+  $('#eMonth').innerHTML = money(E.month.cost).replace(cur + ' ', cur + '&nbsp;');
+  $('#eMonthS').textContent = `${kwh(E.month.wh)} kWh en ${E.month.days} días · al mes ≈ ${money(E.month.projectedCost)}`;
+  // cost per day, PC under Echo
+  const svg = $('#eSvg'), W = svg.clientWidth || 600, H = 120, L = 40, B = 18, T = 6, per = E.tariff.perKwh / 1000;
+  const data = series().map(d => { const x = E.daily.find(e => e.date === d.date) || { pc: 0, echo: 0 }; return { date: d.date, pc: x.pc * per, echo: x.echo * per }; });
+  const max = Math.max(.1, ...data.map(d => d.pc + d.echo)), step = max > 4 ? 2 : max > 1 ? .5 : max > .4 ? .2 : .05, top = Math.ceil(max / step) * step;
+  const y = v => T + (H - T - B) * (1 - v / top), slot = (W - L) / data.length, bw = Math.min(30, slot * .6);
+  let s = '';
+  for (let v = 0; v <= top + 1e-9; v += step) s += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="rgba(255,255,255,${v ? .06 : .16})"/><text x="${L - 6}" y="${y(v) + 4}" fill="rgba(243,244,247,.45)" font-size="10" text-anchor="end">${v.toFixed(step < .1 ? 2 : 1)}</text>`;
+  data.forEach((d, i) => {
+    const x = L + slot * i + (slot - bw) / 2, segs = [['pc', 'var(--c1)'], ['echo', 'var(--c2)']].filter(([k]) => d[k] > 0); let acc = 0;
+    segs.forEach(([k, c], j) => { const y1 = y(acc + d[k]), y0 = y(acc) - (j ? 2 : 0); acc += d[k]; const hgt = Math.max(0, y0 - y1), r = j === segs.length - 1 ? Math.min(3, hgt / 2, bw / 2) : 0;
+      s += r ? `<path d="M${x},${y0} V${y1 + r} Q${x},${y1} ${x + r},${y1} H${x + bw - r} Q${x + bw},${y1} ${x + bw},${y1 + r} V${y0} Z" fill="${c}"/>` : `<rect x="${x}" y="${y1}" width="${bw}" height="${hgt}" fill="${c}"/>`; });
+    const dd = new Date(d.date + 'T12:00'), lab = days > 14 ? (i % 5 === 4 || i === data.length - 1 ? dd.getDate() : '') : dd.toLocaleDateString('es-PE', { weekday: 'short' }).replace('.', '');
+    s += `<text x="${x + bw / 2}" y="${H - 4}" fill="rgba(243,244,247,${i === data.length - 1 ? .9 : .45})" font-size="10" text-anchor="middle">${lab}</text>`;
+    s += `<rect class="hit" data-i="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" fill="transparent"/>`;
+  });
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = s;
+  svg.onmousemove = e => { const h = e.target.closest('.hit'); if (!h) return hideTip(); const d = data[+h.dataset.i];
+    showTip(e, `<b>${new Date(d.date + 'T12:00').toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'short' })}</b>` +
+      `<div class="r"><span><i style="background:var(--c1)"></i>PC</span><span>${money(d.pc)} · ${kwh(d.pc / per)} kWh</span></div>` +
+      `<div class="r"><span><i style="background:var(--c2)"></i>Echo</span><span>${money(d.echo)} · ${kwh(d.echo / per)} kWh</span></div>`); };
+  svg.onmouseleave = hideTip;
+}
+$('#tariffIn').onchange = async () => {
+  const v = +$('#tariffIn').value; if (!(v > 0)) return;
+  await jarvis.brain('/api/sync', { changes: { settings: [{ id: 'tariff', value: { ...A.energy.tariff, perKwh: v }, updated: Date.now() }] } }); load();
+};
+async function livePc() { try { const e = await jarvis.energy(); if (e && e.watts) { pcLive = { kind: 'pc', ...e }; if (A) drawEnergy(); } } catch {} }
+setInterval(() => { if (!document.hidden) livePc(); }, 30000); livePc(); setTimeout(livePc, 6000); // the meter's first reading comes 5 s after start
 
 /* ---------- days: stacked bars, one color per kind of use (fixed order) ---------- */
 function series() {
@@ -345,7 +409,7 @@ $('#range').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) ret
 document.addEventListener('keydown', e => { if (e.key === 'Escape') jarvis.dashHide(); });
 let dataT; jarvis.on('data-changed', () => { clearTimeout(dataT); dataT = setTimeout(load, 1500); });
 jarvis.on('mood', m => mini.mood(m));
-addEventListener('resize', () => { if (A) drawDays(); });
+addEventListener('resize', () => { if (A) { drawDays(); drawEnergy(); } });
 setInterval(() => { if (!document.hidden) load(); }, 60000);
 load(); insights(false);
 </script>
