@@ -34,7 +34,7 @@ ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-
 r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
 ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
 r = await api('/api/stats');
-ok(r.status === 200 && r.j.schema === 1, 'stats + schema', JSON.stringify(r.j));
+ok(r.status === 200 && r.j.schema === 2, 'stats + schema', JSON.stringify(r.j));
 const ws = await socket('pc-test');
 ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
 let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
@@ -42,7 +42,7 @@ ok(bad, 'websocket with wrong key refused');
 
 if (!LIGHT) {
   // --- sync: insert, read back with types
-  const v0 = (await api('/api/sync?since=0')).j.v;
+  const v0 = (await api('/api/stats')).j.v; // the current version (sync?since=0 pages when the base is big)
   const t1 = uid('t'), t2 = uid('t'), m1 = uid('m'), s1 = uid('s'), now = Date.now();
   r = await api('/api/sync', { method: 'POST', device: 'echo-test', body: { changes: {
     tasks: [{ id: t1, text: 'comprar pan', done: false, created: now, updated: now }, { id: t2, text: 'llamar a mamá', done: true, updated: now, data: { prio: 2 } }],
@@ -78,7 +78,7 @@ if (!LIGHT) {
 
   // --- paging
   const many = Array.from({ length: 1100 }, (_, i) => ({ id: uid('p' + i), text: 'tarea ' + i, updated: now }));
-  const vBefore = (await api('/api/sync?since=0')).j.v;
+  const vBefore = (await api('/api/stats')).j.v;
   await api('/api/sync', { method: 'POST', body: { changes: { tasks: many } } });
   r = await api('/api/sync?since=' + vBefore);
   ok(r.j.more === true && r.j.changes.tasks.length === 1000, 'page 1 of a big sync', `${r.j.more} ${r.j.changes.tasks.length}`);
@@ -104,6 +104,31 @@ if (!LIGHT) {
   const c2 = (await api('/api/pair/new', { method: 'POST' })).j.code;
   for (let i = 0; i < 5; i++) await api('/api/pair/claim', { method: 'POST', key: null, body: { code: 'x' + i } });
   ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code: c2 } })).status === 400, '5 wrong tries kill the code');
+}
+
+if (!LIGHT) {
+  // --- activity: what you did on the PC
+  const t = Date.now() - 25 * 60e3; // minutes ago, so it's "today" at any hour
+  r = await api('/api/activity', { method: 'POST', device: 'pc-test', body: {
+    sessions: [{ app: 'AutoCAD', title: 'Autodesk AutoCAD 2025 - [Vivienda Rimac.dwg]', project: 'Vivienda Rimac.dwg', start: t, end: t + 900e3 },
+               { app: 'Chrome', title: 'Gmail', start: t + 900e3, end: t + 1200e3 }, { app: '', start: 1, end: 2 }, { app: 'X', start: 5, end: 1 }],
+    now: { app: 'Revit', title: 'Autodesk Revit 2025 - Tesis.rvt', project: 'Tesis.rvt' } } });
+  ok(r.status === 200 && r.j.n === 2, 'activity stored, bad rows skipped', JSON.stringify(r.j));
+  r = await api('/api/activity/summary?from=' + (t - 1000));
+  ok((r.j.apps.find(a => a.app === 'AutoCAD') || {}).secs >= 900 && r.j.projects[0].project === 'Vivienda Rimac.dwg' && r.j.now.some(n => n.app === 'Revit'), 'activity summary', JSON.stringify(r.j));
+
+  // --- agent: the model asks the device to run a tool, then answers with the result
+  const tools = [{ name: 'get_battery', description: 'Devuelve el porcentaje de batería de la PC', parameters: { type: 'object', properties: {} } }];
+  r = await api('/api/agent', { method: 'POST', device: 'pc-test', body: { text: '¿Cuánta batería tiene mi PC? Usa la herramienta.', tools } });
+  ok(r.status === 200 && r.j.session && r.j.calls && r.j.calls[0].name === 'get_battery', 'agent asks for a tool', JSON.stringify(r.j));
+  if (r.j.session) {
+    const r2 = await api('/api/agent', { method: 'POST', device: 'pc-test', body: { session: r.j.session, results: [{ name: 'get_battery', response: { percent: 73 } }] } });
+    ok(r2.status === 200 && /73|setenta y tres/i.test(r2.j.reply || ''), 'agent answers with the tool result', JSON.stringify(r2.j));
+    ok((await api('/api/agent', { method: 'POST', body: { session: r.j.session, results: [{ name: 'x', response: 1 }] } })).status === 410, 'finished session is gone');
+  }
+  ok((await api('/api/agent', { method: 'POST', body: {} })).status === 400, 'agent without input -> 400');
+  r = await api('/api/ask', { method: 'POST', device: 'echo-test', body: { text: '¿En qué proyecto estuve trabajando hoy en AutoCAD?' } });
+  ok(/rimac|rímac|vivienda/i.test(r.j.reply || ''), 'ask knows what you did on the PC', r.j.reply);
 }
 
 // --- ask: real Gemini call that must use the memory

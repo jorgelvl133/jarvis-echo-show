@@ -50,7 +50,15 @@ const MIGRATIONS = [
     `CREATE TABLE devices (id TEXT PRIMARY KEY, kind TEXT, last_seen INTEGER NOT NULL, data TEXT)`,
     `INSERT INTO meta (k, val) VALUES ('v', '0')`,
   ],
+  [ // 2: what you do on the PC (one row per stretch of time in one window), for "¿qué hice hoy?"
+    `CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, app TEXT NOT NULL, title TEXT,
+       project TEXT, start INTEGER NOT NULL, end INTEGER NOT NULL, secs INTEGER NOT NULL, data TEXT)`,
+    `CREATE INDEX activity_start ON activity(start)`,
+    `CREATE INDEX activity_project ON activity(project, start)`,
+  ],
 ];
+const AGENT_STEPS = 8;      // tool calls per question, at most
+const SESSION_MS = 5 * 60000; // an agent conversation waiting for a device's tool results expires after this
 
 const CORS = {
   'Access-Control-Allow-Origin': '*', // auth is a bearer key, never cookies, so any origin is fine (the Echo page is file://)
@@ -99,6 +107,7 @@ export class Brain extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.sessions = new Map(); // agent conversations waiting for a device's tool results (in memory: they last minutes)
     ctx.blockConcurrencyWhile(async () => this.migrate());
   }
 
@@ -127,6 +136,9 @@ export class Brain extends DurableObject {
           if (req.method === 'GET') return json(this.changes(Number(url.searchParams.get('since') || 0)));
           return json(this.push(body.changes || {}, device));
         case '/api/ask': return json(await this.ask(body, device));
+        case '/api/agent': return json(await this.agent(body, device));
+        case '/api/activity': return json(this.addActivity(body, device));
+        case '/api/activity/summary': return json(this.activitySummary(Number(url.searchParams.get('from') || 0), Number(url.searchParams.get('to') || 0)));
         case '/api/log': return json(this.log(body, device));
         case '/api/messages': return json({ messages: this.recent(Math.min(200, Number(url.searchParams.get('limit') || 50))) });
         case '/api/say': return json(this.say(body, device));
@@ -268,10 +280,8 @@ export class Brain extends DurableObject {
     }).sort((a, b) => b.score - a.score).slice(0, max).map(x => x.r.text);
   }
 
-  async ask(body, device) {
-    const text = String(body.text || '').trim().slice(0, 2000);
-    if (!text) throw Object.assign(new Error('text required'), { status: 400 });
-    if (!this.env.GEMINI_KEY) throw Object.assign(new Error('GEMINI_KEY secret missing'), { status: 503 });
+  /** Everything Jarvis should know before answering: time, place, memories, tasks, agenda, what you're doing on the PC. */
+  systemPrompt(text, device, extra = '') {
     const s = this.settingsMap(), tz = s.tz || TZ_DEFAULT, now = new Date();
     const when = now.toLocaleString('es-PE', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     const city = s.city && s.city.name ? `${s.city.name}${s.city.country ? ', ' + s.city.country : ''}` : 'Perú';
@@ -279,44 +289,144 @@ export class Brain extends DurableObject {
     const tasks = this.sql.exec(`SELECT text FROM tasks WHERE deleted = 0 AND done = 0 ORDER BY coalesce(due, 9e15), created LIMIT 8`).toArray().map(r => r.text);
     const soon = this.sql.exec(`SELECT kind, at, label FROM schedule WHERE deleted = 0 AND at > ? ORDER BY at LIMIT 5`, now.getTime()).toArray()
       .map(r => `${r.label} (${new Date(r.at).toLocaleString('es-PE', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit' })})`);
-    const sys = [
+    return [
       `Eres Jarvis, el asistente personal de tu dueño, con algo de humor. Vives en la nube y hablas con él desde su Echo Show, su PC o su celular (ahora: ${device}).`,
       `Ahora es ${when}, en ${city}.`,
       'Responde en español, en 1 a 3 frases cortas y claras para leer en voz alta. Sin markdown, sin listas, sin enlaces, sin emojis. Si no sabes algo actual, dilo.',
       mems.length ? `Lo que sabes de él (úsalo solo si viene al caso): ${mems.join(' | ')}` : '',
       tasks.length ? `Sus pendientes: ${tasks.join('; ')}.` : '',
       soon.length ? `Próximo en su agenda: ${soon.join('; ')}.` : '',
+      this.activityLine(tz),
       typeof s.persona === 'string' ? s.persona : '',
+      extra,
     ].filter(Boolean).join('\n');
-    // the shared conversation: last turns from any device, within the last 2 hours
-    const hist = this.sql.exec(`SELECT role, text FROM messages WHERE at > ? ORDER BY id DESC LIMIT 12`, now.getTime() - 2 * 3600e3).toArray().reverse()
+  }
+
+  /** The shared conversation: the last turns from any device, within the last 2 hours. */
+  history() {
+    return this.sql.exec(`SELECT role, text FROM messages WHERE at > ? ORDER BY id DESC LIMIT 12`, Date.now() - 2 * 3600e3).toArray().reverse()
       .map(m => ({ role: m.role === 'jarvis' ? 'model' : 'user', parts: [{ text: m.text }] }));
-    const answer = await this.gemini(sys, [...hist, { role: 'user', parts: [{ text }] }]);
+  }
+
+  async ask(body, device) {
+    const text = String(body.text || '').trim().slice(0, 2000);
+    if (!text) throw Object.assign(new Error('text required'), { status: 400 });
+    const answer = await this.gemini(this.systemPrompt(text, device), [...this.history(), { role: 'user', parts: [{ text }] }]);
     this.addMessage('user', text, device);
     this.addMessage('jarvis', answer.text, device, answer.model);
     this.broadcast({ type: 'messages', from: device });
     return { reply: answer.text, brain: 'gemini', model: answer.model, web: answer.web, chips: answer.chips };
   }
 
-  /** Google's Gemini. Search grounding needs billing on the key: on "no quota" it answers without search for a day. */
-  async gemini(sys, contents) {
-    let search = !(Number(this.getMeta('noSearchUntil') || 0) > Date.now()), lastErr = 'no model answered';
+  /* ---------------- agent: Jarvis acting on a device ---------------- */
+  // The device sends the question plus the tools it can run (function declarations). When the model wants a tool,
+  // this returns {session, calls}; the device runs them and posts {session, results}; repeat until {reply}.
+  // Images (a screenshot) and audio (a voice message) can come with the question or with a tool result.
+
+  async agent(body, device) {
+    const now = Date.now();
+    for (const [id, x] of this.sessions) if (now - x.at > SESSION_MS) this.sessions.delete(id);
+    let s;
+    if (body.session) {
+      s = this.sessions.get(String(body.session));
+      if (!s) throw Object.assign(new Error('session expired'), { status: 410 });
+      const parts = [];
+      for (const r of (Array.isArray(body.results) ? body.results : []).slice(0, 10)) {
+        parts.push({ functionResponse: { name: String(r.name || ''), response: toolResponse(r && r.response) } });
+        if (r && r.image) parts.push({ inlineData: { mimeType: r.imageType || 'image/jpeg', data: String(r.image) } });
+      }
+      if (!parts.length) throw Object.assign(new Error('results required'), { status: 400 });
+      s.contents.push({ role: 'user', parts });
+    } else {
+      const text = String(body.text || '').trim().slice(0, 4000);
+      const parts = [];
+      if (text) parts.push({ text });
+      if (body.image) parts.push({ inlineData: { mimeType: body.imageType || 'image/jpeg', data: String(body.image) } });
+      if (body.audio) parts.push({ inlineData: { mimeType: body.audioType || 'audio/wav', data: String(body.audio) } });
+      if (!parts.length) throw Object.assign(new Error('text, image or audio required'), { status: 400 });
+      const tools = Array.isArray(body.tools) ? body.tools.slice(0, 40) : [];
+      s = { id: crypto.randomUUID(), text: text || (body.audio ? '🎤 (mensaje de voz)' : '🖼️ (imagen)'), tools, steps: 0,
+            sys: this.systemPrompt(text, device, AGENT_RULES), contents: [...this.history(), { role: 'user', parts }] };
+      this.sessions.set(s.id, s);
+    }
+    s.at = now;
+    if (++s.steps > AGENT_STEPS) { this.sessions.delete(s.id); return this.finish(s, device, { text: 'Me enredé con tantos pasos. Pídemelo de otra forma, más concreto.', model: 'local' }); }
+    const out = await this.gemini(s.sys, s.contents, s.tools);
+    if (out.calls.length) { s.contents.push(out.content); return { session: s.id, calls: out.calls }; }
+    this.sessions.delete(s.id);
+    return this.finish(s, device, out);
+  }
+
+  finish(s, device, out) {
+    this.addMessage('user', s.text, device);
+    this.addMessage('jarvis', out.text, device, out.model);
+    this.broadcast({ type: 'messages', from: device });
+    return { reply: out.text, model: out.model, steps: s.steps };
+  }
+
+  /* ---------------- activity: what you do on the PC ---------------- */
+
+  addActivity(body, device) {
+    let n = 0;
+    for (const r of (Array.isArray(body.sessions) ? body.sessions : []).slice(0, 1000)) {
+      const start = Math.floor(Number(r.start)), end = Math.floor(Number(r.end));
+      if (!(start > 0 && end >= start) || !r.app) continue;
+      this.sql.exec(`INSERT INTO activity (device, app, title, project, start, end, secs) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        device, String(r.app).slice(0, 80), r.title ? String(r.title).slice(0, 300) : null, r.project ? String(r.project).slice(0, 200) : null,
+        start, end, Math.max(1, Math.round((end - start) / 1000)));
+      n++;
+    }
+    if (body.now && typeof body.now === 'object') this.setMeta('now:' + device, JSON.stringify({ app: String(body.now.app || '').slice(0, 80), title: String(body.now.title || '').slice(0, 300), project: body.now.project || null, at: Date.now() }));
+    if (n) this.sql.exec(`DELETE FROM activity WHERE start < ?`, Date.now() - 400 * 86400e3); // keep about a year
+    return { ok: true, n };
+  }
+
+  /** Time per app and per project between from and to (default: today in the user's time zone), plus what's open now. */
+  activitySummary(from, to) {
+    const tz = this.settingsMap().tz || TZ_DEFAULT;
+    from = from || startOfDay(tz); to = to || Date.now();
+    const apps = this.sql.exec(`SELECT app, sum(secs) AS secs FROM activity WHERE start >= ? AND start < ? GROUP BY app ORDER BY secs DESC LIMIT 15`, from, to).toArray();
+    const projects = this.sql.exec(`SELECT project, app, sum(secs) AS secs FROM activity WHERE start >= ? AND start < ? AND project IS NOT NULL GROUP BY project, app ORDER BY secs DESC LIMIT 15`, from, to).toArray();
+    const span = this.sql.exec(`SELECT min(start) AS first, max(end) AS last, sum(secs) AS total FROM activity WHERE start >= ? AND start < ?`, from, to).one();
+    const now = this.sql.exec(`SELECT k, val FROM meta WHERE k LIKE 'now:%'`).toArray().map(r => { try { return { device: r.k.slice(4), ...JSON.parse(r.val) }; } catch { return null; } }).filter(Boolean);
+    return { from, to, total: span.total || 0, first: span.first, last: span.last, apps, projects, now };
+  }
+
+  activityLine(tz) {
+    const a = this.activitySummary(startOfDay(tz), Date.now());
+    const parts = [];
+    if (a.total) parts.push(`Hoy en la PC (${dur(a.total)} en total): ` + a.apps.slice(0, 6).map(x => `${x.app} ${dur(x.secs)}`).join(', ') +
+      (a.projects.length ? '. Proyectos: ' + a.projects.slice(0, 6).map(x => `${x.project} (${x.app}) ${dur(x.secs)}`).join(', ') : '') + '.');
+    const live = a.now.filter(n => Date.now() - n.at < 5 * 60000);
+    if (live.length) parts.push('Ahora mismo en la PC: ' + live.map(n => `${n.app}${n.title ? ' — ' + n.title : ''}`).join('; ') + '.');
+    return parts.join(' ');
+  }
+
+  /** Google's Gemini. With `tools` (function declarations) it may ask for tool calls instead of answering. Search
+   *  grounding needs billing on the key: on "no quota" it answers without search for a day. */
+  async gemini(sys, contents, tools = []) {
+    if (!this.env.GEMINI_KEY) throw Object.assign(new Error('GEMINI_KEY secret missing'), { status: 503 });
+    let search = !tools.length && !(Number(this.getMeta('noSearchUntil') || 0) > Date.now()), lastErr = 'no model answered';
     for (const model of MODELS) {
       for (const useSearch of search ? [true, false] : [false]) {
-        const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 12000);
+        const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 25000);
         try {
+          const req = { systemInstruction: { parts: [{ text: sys }] }, contents };
+          if (tools.length) req.tools = [{ functionDeclarations: tools }];
+          else if (useSearch) req.tools = [{ google_search: {} }];
           const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
             method: 'POST', signal: ctl.signal,
-            headers: { 'x-goog-api-key': this.env.GEMINI_KEY, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents, ...(useSearch ? { tools: [{ google_search: {} }] } : {}) }),
+            headers: { 'x-goog-api-key': this.env.GEMINI_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(req),
           });
           if (r.status === 429 && useSearch) { this.setMeta('noSearchUntil', String(Date.now() + 24 * 3600e3)); search = false; continue; }
-          if (!r.ok) { lastErr = `${model} ${r.status}`; break; }
-          const j = await r.json(), c = j.candidates && j.candidates[0];
-          const text = ((c && c.content && c.content.parts) || []).map(p => p.text || '').join('').replace(/[*#_`]/g, '').replace(/\s+/g, ' ').trim();
-          if (!text) { lastErr = `${model} empty`; break; }
+          if (!r.ok) { lastErr = `${model} ${r.status} ${(await r.text()).slice(0, 200)}`; break; }
+          const j = await r.json(), c = j.candidates && j.candidates[0], parts = (c && c.content && c.content.parts) || [];
+          const calls = parts.filter(p => p.functionCall).map(p => ({ name: p.functionCall.name, args: p.functionCall.args || {}, id: p.functionCall.id }));
+          const text = parts.map(p => p.text || '').join('').replace(/[*#_`]/g, '').replace(/\s+/g, ' ').trim();
+          if (!text && !calls.length) { lastErr = `${model} empty (${c && c.finishReason})`; break; }
           const g = c.groundingMetadata;
-          return { text, model, web: !!(g && g.groundingChunks && g.groundingChunks.length), chips: (g && g.searchEntryPoint && g.searchEntryPoint.renderedContent) || '' };
+          return { text, calls, content: c.content, model,
+                   web: !!(g && g.groundingChunks && g.groundingChunks.length), chips: (g && g.searchEntryPoint && g.searchEntryPoint.renderedContent) || '' };
         } catch (e) { lastErr = `${model} ${e.name === 'AbortError' ? 'timeout' : e.message}`; break; }
         finally { clearTimeout(timer); }
       }
@@ -355,6 +465,29 @@ export class Brain extends DurableObject {
       bytes: this.ctx.storage.sql.databaseSize,
     };
   }
+}
+
+const AGENT_RULES = [
+  'Estás en su PC y tienes herramientas para actuar en ella: abrir programas, archivos y webs, buscar archivos, ver la pantalla,',
+  'controlar música y volumen, ventanas, portapapeles y, con su confirmación, comandos. Úsalas cuando ayuden, sin preguntar para cosas inofensivas.',
+  'Si pregunta por algo que está en su pantalla ("este error", "lo que estoy viendo"), usa screenshot. Si te manda una nota de voz, responde a lo que dice.',
+  'Después de actuar, di en una frase lo que hiciste. En la PC puedes extenderte hasta 5 frases si hace falta.',
+].join(' ');
+
+/** Midnight today in time zone tz, as epoch ms. */
+function startOfDay(tz) {
+  const now = new Date();
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    .formatToParts(now).filter(x => x.type !== 'literal').map(x => [x.type, Number(x.value)]));
+  return now.getTime() - (((p.hour % 24) * 60 + p.minute) * 60 + p.second) * 1000 - now.getMilliseconds();
+}
+const dur = s => s < 60 ? 'menos de 1 min' : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+
+/** A tool result for the model: an object (strings get wrapped); too long -> its text cut, still valid. */
+function toolResponse(v) {
+  const o = v && typeof v === 'object' && !Array.isArray(v) ? v : { result: v == null ? '' : v };
+  const s = JSON.stringify(o);
+  return s.length <= 30000 ? o : { result: s.slice(0, 30000), truncated: true };
 }
 
 /** Normalize a pushed value to its column type; missing -> the column default (so a tombstone needs only id). */
