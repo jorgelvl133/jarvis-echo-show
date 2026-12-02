@@ -6,10 +6,18 @@
 <title>Jarvis OS</title>
 <style>
 :root{
-  --glass:rgba(28,30,36,.9); --glass-2:rgba(255,255,255,.07); --line:rgba(255,255,255,.12);
+  --glass:rgba(16,18,24,.58); --glass-2:rgba(255,255,255,.05); --line:rgba(255,255,255,.1);
   --text:#f3f4f7; --muted:rgba(243,244,247,.55); --accent:#ff6b35; --ok:#3ddc84;
-  --r-lg:26px; --r-md:18px;
+  --r-lg:30px; --r-md:20px;
+  /* dark liquid glass (Apple-like), faked with gradients: real backdrop blur is too slow on the Echo's GPU.
+     A sheen from the top, a lit top edge, a faint lower edge; --tint lights a card from below in its own color. */
+  --sheen:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(255,255,255,.028) 34%,rgba(255,255,255,.012) 66%,rgba(255,255,255,.045) 100%);
+  --rim:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -1px 0 rgba(255,255,255,.05),inset 1px 0 0 rgba(255,255,255,.04),inset -1px 0 0 rgba(255,255,255,.04);
+  --tint:140,160,255;
 }
+/* everything that floats is glass */
+#nav,.pill,#hud,#caption,#dock,#toast,.x,.btn-pill.ghost,.seg{background:var(--sheen),var(--glass);border:1px solid var(--line);box-shadow:var(--rim)}
+.tile,.app,.dk,.msg{background:var(--sheen),rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);box-shadow:var(--rim)}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;background:#000;color:var(--text);font-family:Inter,Roboto,"Segoe UI",system-ui,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent;user-select:none}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
@@ -25,10 +33,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 /* nav pill */
 #nav{position:absolute;left:16px;top:16px;bottom:16px;width:56px;display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 0;
-  border-radius:30px;background:var(--glass);border:1px solid var(--line);}
-#nav .logo{width:40px;height:40px;border-radius:50%;background:#fff;color:#111;display:grid;place-items:center;margin-bottom:6px}
+  border-radius:30px}
+#nav .logo{width:40px;height:40px;border-radius:50%;background:linear-gradient(160deg,#fff,#cfd5e2);color:#111;display:grid;place-items:center;margin-bottom:6px;box-shadow:0 0 18px rgba(255,255,255,.18)}
 #nav button{position:relative;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--muted);transition:background .25s,color .25s}
-#nav button.active{background:#fff;color:#111}
+#nav button.active{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(225,230,240,.88));color:#111;box-shadow:0 0 16px rgba(255,255,255,.16)}
 #nav svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #nav .logo svg{fill:currentColor;stroke:none}
 #nav button.has::after{content:"";position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
@@ -40,25 +48,33 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .chip.on{background:var(--glass);border-color:var(--line);color:var(--text)}
 .chip i{width:7px;height:7px;border-radius:50%;background:var(--ok);display:none}
 .chip.on i{display:block}
-.pill{height:34px;padding:0 14px;border-radius:17px;display:flex;align-items:center;gap:8px;font-size:13px;background:var(--glass);border:1px solid var(--line)}
-#clock b{font-weight:600}
+.pill{height:34px;padding:0 14px;border-radius:17px;display:flex;align-items:center;gap:8px;font-size:13px;transition:height .4s,padding .4s,border-radius .4s}
+#clock b{font-weight:600;font-variant-numeric:tabular-nums;transition:font-size .4s}
+#clock span{transition:font-size .4s}
+/* home screen: a big clock; it shrinks back to a pill when a card opens */
+#stage:not(.hud-open) #topbar{height:56px}
+#stage:not(.hud-open) #clock{height:56px;padding:0 22px;border-radius:28px;gap:12px}
+#stage:not(.hud-open) #clock b{font-size:30px;letter-spacing:-.5px}
+#stage:not(.hud-open) #clock span{font-size:14px}
 
-/* HUD */
+/* HUD: a sheet of dark glass, lit from below in the card's color (--tint, set per card) */
 #hud{position:absolute;left:340px;right:16px;top:66px;bottom:16px;display:flex;flex-direction:column;padding:16px 18px;border-radius:var(--r-lg);
-  background:var(--glass);border:1px solid var(--line);
+  background:radial-gradient(90% 75% at 85% 118%,rgba(var(--tint),.34),transparent 68%),radial-gradient(60% 50% at 0% -10%,rgba(255,255,255,.06),transparent 70%),var(--sheen),var(--glass);
+  box-shadow:var(--rim),0 18px 40px rgba(0,0,0,.45);
   opacity:0;transform:translateX(40px) scale(.98);pointer-events:none;transition:opacity .35s,transform .5s cubic-bezier(.2,.8,.2,1)}
 .hud-open #hud{opacity:1;transform:none;pointer-events:auto}
+.hud-t{text-shadow:0 0 18px rgba(var(--tint),.35)}
 .hud-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex:none}
 .hud-k{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
 .hud-t{font-size:20px;font-weight:600}
-.x{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:var(--glass-2);font-size:18px;line-height:1}
-.tile{background:var(--glass-2);border:1px solid rgba(255,255,255,.06);border-radius:var(--r-md);padding:14px}
+.x{width:32px;height:32px;border-radius:50%;font-size:18px;line-height:1}
+.tile{border-radius:var(--r-md);padding:14px}
 .tile-h{font-size:12px;color:var(--muted);margin-bottom:6px}
 .tile-h::first-letter{text-transform:uppercase}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;min-height:0}
 .scroll{overflow:auto;min-height:0}
-.btn-pill{margin-top:10px;align-self:flex-start;padding:9px 16px;border-radius:18px;background:#fff;color:#111;font-size:13px;font-weight:600}
-.btn-pill.ghost{background:var(--glass-2);color:var(--text);border:1px solid var(--line)}
+.btn-pill{margin-top:10px;align-self:flex-start;padding:9px 16px;border-radius:18px;background:linear-gradient(180deg,#fff,#dfe3ec);color:#111;font-size:13px;font-weight:600;box-shadow:0 0 16px rgba(255,255,255,.14)}
+.btn-pill.ghost{color:var(--text)}
 .empty{color:var(--muted);padding:20px 4px}
 
 .light{display:grid;grid-template-columns:200px 1fr;gap:12px;flex:1;min-height:0}
@@ -91,12 +107,12 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .task.done{color:var(--muted);text-decoration:line-through}
 .task.done .chk{background:var(--accent);border-color:var(--accent)}
 
-.msg{padding:11px 14px;border-radius:16px;background:var(--glass-2);margin-bottom:8px;border:1px solid transparent;font-size:15px}
+.msg{padding:11px 14px;border-radius:16px;margin-bottom:8px;font-size:15px}
 .msg.new{border-color:var(--accent)}
 .msg small{display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
 
 .apps{display:grid;grid-template-columns:repeat(5,1fr);grid-auto-rows:104px;gap:10px;flex:1;min-height:0}
-.app{background:var(--glass-2);border:1px solid rgba(255,255,255,.06);border-radius:var(--r-md);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;padding:6px}
+.app{border-radius:var(--r-md);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;padding:6px}
 .app span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app:active{transform:scale(.96)}
 .ico{width:50px;height:50px;border-radius:16px;display:grid;place-items:center;font-size:20px;font-weight:700;color:#fff;font-style:normal}
@@ -125,7 +141,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 /* caption + toast */
 #caption{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);max-width:640px;padding:10px 18px;border-radius:22px;font-size:16px;line-height:1.4;
-  background:var(--glass);border:1px solid var(--line);
   opacity:0;pointer-events:none;transition:opacity .3s,left .5s,max-width .5s,font-size .3s}
 #caption.show{opacity:1}
 .hud-open #caption{left:88px;transform:none;max-width:240px;font-size:14px}
@@ -134,17 +149,16 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .badge.gemini{background:rgba(94,140,255,.22);color:#a9c2ff}
 .badge.you{background:rgba(61,220,132,.18);color:#9ff0c2}
 #toast{position:absolute;top:14px;left:50%;transform:translate(-50%,-80px);max-width:520px;padding:10px 16px;border-radius:20px;font-size:14px;
-  background:rgba(20,21,26,.9);border:1px solid var(--accent);transition:transform .45s cubic-bezier(.2,.8,.2,1);z-index:2}
+  background:radial-gradient(70% 120% at 0% 50%,rgba(255,107,53,.2),transparent 70%),var(--sheen),rgba(16,18,24,.85);transition:transform .45s cubic-bezier(.2,.8,.2,1);z-index:2}
 #toast.show{transform:translate(-50%,0)}
 
 /* swipe-up system dock */
 #handle{position:absolute;left:50%;bottom:7px;width:110px;height:5px;margin-left:-55px;border-radius:3px;background:rgba(255,255,255,.22);pointer-events:none;transition:opacity .3s}
 .dock-open #handle{opacity:0}
 #dock{position:absolute;left:50%;bottom:72px; /* clears Android's transient nav bar */display:flex;gap:10px;padding:10px;border-radius:26px;z-index:3;
-  background:rgba(22,23,28,.82);border:1px solid var(--line);
   transform:translate(-50%,150%);opacity:0;pointer-events:none;transition:transform .45s cubic-bezier(.2,.8,.2,1),opacity .3s}
 .dock-open #dock{transform:translate(-50%,0);opacity:1;pointer-events:auto}
-.dk{display:flex;flex-direction:column;align-items:center;gap:6px;width:96px;padding:12px 6px 10px;border-radius:18px;background:var(--glass-2);font-size:12px;color:var(--text)}
+.dk{display:flex;flex-direction:column;align-items:center;gap:6px;width:96px;padding:12px 6px 10px;border-radius:18px;font-size:12px;color:var(--text)}
 .dk:active{transform:scale(.95)}
 .dk svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .dk.warn{color:var(--accent)}
@@ -343,15 +357,17 @@ addEventListener('resize', fit); fit();
 const MOODS = {
   idle:     { w:104, h:132, r:.32, lid:0,   ang:0,    bot:0,   tap:0,    ly:0,   sc:1,    tilt:0,    glow:.8,  col:[235,245,255] },
   listening:{ w:116, h:150, r:.36, lid:0,   ang:0,    bot:0,   tap:-.04, ly:-4,  sc:1.08, tilt:0,    glow:1.1, col:[94,231,255] },
-  thinking: { w:96,  h:118, r:.30, lid:.22, ang:-.12, bot:0,   tap:.04,  ly:-26, sc:.98,  tilt:-.04, glow:.75, col:[205,195,255], lidR:.34 },
+  thinking: { w:96,  h:118, r:.30, lid:.22, ang:-.12, bot:0,   tap:.04,  ly:-26, sc:.98,  tilt:-.04, glow:.75, col:[205,195,255], lidR:.34, brows:{ L:[16, -.18] } },
   speaking: { w:108, h:128, r:.34, lid:0,   ang:0,    bot:.12, tap:.06,  ly:-2,  sc:1.02, tilt:0,    glow:.95, col:[235,245,255] },
   happy:    { w:112, h:120, r:.44, lid:0,   ang:0,    bot:.58, tap:.12,  ly:-6,  sc:1.04, tilt:.03,  glow:1,   col:[255,236,200] },
-  sarcastic:{ w:108, h:126, r:.30, lid:.16, ang:-.1,  bot:0,   tap:0,    ly:0,   sc:1,    tilt:.09,  glow:.8,  col:[235,245,255], lidL:.52, angL:0 },
-  alert:    { w:98,  h:146, r:.24, lid:.1,  ang:.22,  bot:0,   tap:-.08, ly:0,   sc:1.06, tilt:0,    glow:1.25,col:[255,107,53] },
+  sarcastic:{ w:108, h:126, r:.30, lid:.16, ang:-.1,  bot:0,   tap:0,    ly:0,   sc:1,    tilt:.09,  glow:.8,  col:[235,245,255], lidL:.52, angL:0, brows:{ R:[20, -.2] } },
+  alert:    { w:98,  h:146, r:.24, lid:.1,  ang:.22,  bot:0,   tap:-.08, ly:0,   sc:1.06, tilt:0,    glow:1.25,col:[255,107,53], brows:{ L:[4, .32], R:[4, .32] } },
   sleepy:   { w:110, h:124, r:.38, lid:.62, ang:-.05, bot:.08, tap:.05,  ly:14,  sc:.96,  tilt:-.03, glow:.35, col:[255,179,107] },
 };
-const FACE_HOME = { cx:480, cy:236, fs:1 }, FACE_HUD = { cx:206, cy:196, fs:.5 };
-const P = { w:104, h:132, r:.32, lidL:0, angL:0, lidR:0, angR:0, bot:0, tap:0, ly:0, lx:0, lx2:0, sc:1, tilt:0, glow:.8, cx:480, cy:236, fs:1, B:0, bigL:1, bigR:1, G:0 };
+const FACE_HOME = { cx:480, cy:240, fs:1 }, FACE_HUD = { cx:208, cy:200, fs:.56 }; // with a card open Jarvis stays, smaller, at the left
+// bLo/bLy/bLa (and R): eyebrow opacity, lift and angle (+ = inner end down: angry; - = worried)
+const P = { w:104, h:132, r:.32, lidL:0, angL:0, lidR:0, angR:0, bot:0, tap:0, ly:0, lx:0, lx2:0, sc:1, tilt:0, glow:.8, cx:480, cy:236, fs:1, B:0, bigL:1, bigR:1, G:0,
+            bLo:0, bLy:0, bLa:0, bRo:0, bRy:0, bRa:0 };
 const V = {}; for (const k in P) V[k] = 0;
 // spring stiffness per channel (damping ratio .72 unless listed in ZETA); lx2 is the right eye lagging a bit behind the left
 const STIFF = { lx:320, ly:320, lx2:190, cx:70, cy:70, fs:70, B:1500, bigL:220, bigR:220, G:240 }, ZETA = { B:.42, bigL:.5, bigR:.5, G:.42 }; // G: gesture pop, bouncy
@@ -402,7 +418,7 @@ function quirks(now){ // idle personality: a curious head tilt, one eye bigger, 
           : r < .75 ? { tilt: 0, big: 0, lid:.28, until: now + 1100 }
           :           { tilt: side*.04, big: -side, lid:0, until: now + 1300, look:{ x:side*30, y:-22 } };
     if (quirk.look) lookT = quirk.look;
-    if (r > .88) { quirk.until = now; gesture(Math.random() < .5 ? 'wink' : 'joy'); } // now and then, a spontaneous little face
+    if (r > .88) { quirk.until = now; gesture(pickOne(['wink', 'joy', 'curious', 'pleased', 'calm', 'pensive', 'bored', 'silly'])); } // now and then, a spontaneous little face
   }
 }
 
@@ -419,9 +435,40 @@ const GESTURES = {
   dead:      { L:'x',       R:'x',       ms:2100 },
   cry:       { L:'tee',     R:'tee',     ms:3000, tears:1 },
   angry:     { L:'tee',     R:'tee',     ms:1900, brow:.55, shake:.4 },
+  // Filled versions of the "35 expressions" sketch: the squircles themselves change (lids, tilt, size, look) and get
+  // eyebrows. shape overrides the mood for a moment; brows L/R = [lift px, angle (+ inner end down)].
+  pleased:   { ms:1800, shape:{ bot:.6, tap:.12, ly:-6 } },
+  confused:  { ms:2200, shape:{ lidL:.45, angL:-.1, bigL:.84, bigR:1.12, tilt:.06 }, brows:{ L:[0, .16], R:[20, -.24] } },
+  curious:   { ms:2000, shape:{ lidL:.22, bigR:1.1, tilt:-.05 }, brows:{ R:[18, -.2] } },
+  flirty:    { ms:2200, shape:{ lidL:.42, lidR:.42, angL:-.1, angR:-.1, bot:.16 }, brows:{ L:[14, -.14], R:[14, -.14] } },
+  nervous:   { ms:2200, shape:{ lidL:.08, lidR:.08, angL:-.26, angR:-.26, sc:.92 }, brows:{ L:[10, -.34], R:[10, -.34] }, jitter:1 },
+  scared:    { ms:2000, shape:{ angL:-.34, angR:-.34, sc:.9, bigL:.92, bigR:.92 }, brows:{ L:[18, -.42], R:[18, -.42] }, jitter:1.6 },
+  tired:     { ms:2600, shape:{ lidL:.56, lidR:.6, angL:-.05, angR:-.05, ly:10 } },
+  shocked:   { ms:1800, shape:{ r:.5, sc:1.12, bigL:1.1, bigR:1.1 }, brows:{ L:[24, 0], R:[24, 0] } },
+  irritated: { ms:2000, shape:{ lidL:.46, lidR:.46 }, brows:{ L:[0, .2], R:[0, .2] } },
+  wtf:       { ms:2000, shape:{ r:.46, bigL:1.2, lidR:.5, bigR:.84, tilt:.05 }, brows:{ L:[24, -.12], R:[2, .32] } },
+  rage:      { ms:1900, shape:{ lidL:.4, lidR:.4, angL:.46, angR:.46 }, brows:{ L:[-2, .56], R:[-2, .56] }, shake:.5 },
+  disgusted: { ms:2000, shape:{ bot:.34, lidL:.3, angR:.2 }, brows:{ L:[10, -.1], R:[4, .28] } },
+  confident: { ms:2000, shape:{ lidL:.38, lidR:.38, angL:.08, angR:.08, bot:.12 }, brows:{ L:[6, .06], R:[6, .06] } },
+  drunk:     { ms:2400, L:'spiral', R:null, shape:{ lidR:.5, tilt:-.08 } },
+  concerned: { ms:2200, shape:{ lidL:.12, lidR:.12, angL:-.3, angR:-.3 }, brows:{ L:[10, -.3], R:[10, -.3] } },
+  pouty:     { ms:2000, shape:{ lidL:.36, lidR:.36, angL:-.16, angR:-.16, bot:.1, sc:.95 }, brows:{ L:[6, -.2], R:[6, -.2] } },
+  sick:      { ms:2400, shape:{ lidL:.5, lidR:.36, angL:-.15, angR:-.15, ly:10, tilt:-.05, sc:.94 } },
+  shame:     { ms:2200, shape:{ lidL:.84, lidR:.84, ly:16, sc:.95 } },
+  incredulous:{ms:2200, shape:{ lidL:.42, lidR:.42 }, brows:{ L:[24, -.16], R:[4, .1] } },
+  bored:     { ms:2400, shape:{ lidL:.5, lidR:.5, lx:42, ly:4 } },
+  snooty:    { ms:2200, shape:{ lidL:.45, lidR:.45, ly:-14, tilt:-.06 }, brows:{ L:[14, -.1], R:[14, -.1] } },
+  cold:      { ms:2200, shape:{ lidL:.55, lidR:.55, bot:.3 }, brows:{ L:[0, .12], R:[0, .12] } },
+  devious:   { ms:2200, shape:{ lidL:.25, lidR:.25, angL:.36, angR:.36, bot:.26 }, brows:{ L:[0, .4], R:[0, .4] } },
+  pensive:   { ms:2400, shape:{ lidL:.5, lidR:.5, ly:10, lx:-30 }, brows:{ L:[6, -.15], R:[6, -.15] } },
+  excited:   { ms:2000, shape:{ sc:1.1, bigL:1.08, bigR:1.08, bot:.2 }, brows:{ L:[18, -.1], R:[18, -.1] }, hop:.6 },
+  triumph:   { ms:2000, L:'caret', R:'caret', brows:{ L:[18, -.1], R:[18, -.1] }, hop:.4 },
+  silly:     { ms:1800, L:null, R:'caret', shape:{ bigL:1.15, tilt:.1 } },
+  calm:      { ms:2200, shape:{ lidL:.18, lidR:.18, bot:.1 } },
 };
 let gest = null, pokeN = 0;
-const POKE = ['joy', 'love', 'laugh', 'wink', 'amazed', 'dizzy', 'determined', 'cry', 'angry', 'dead'];
+const POKE = ['joy', 'curious', 'love', 'flirty', 'laugh', 'wtf', 'wink', 'shocked', 'amazed', 'confused', 'dizzy', 'devious',
+              'determined', 'pouty', 'cry', 'rage', 'dead', 'drunk', 'silly', 'triumph'];
 function gesture(name){ const g = GESTURES[name]; if (g) gest = { g, name, until: performance.now() + g.ms }; }
 
 // One cartoon eye, drawn with the same color and gradient as the squircles. S = size (about the eye width).
@@ -482,11 +529,21 @@ function gestureFor(t, r){
   if (/\b(ja(ja)+|je(je)+|chiste|gracioso|que risa)\b/.test(t)) return 'laugh';
   if (/\b(wow|guau|increible|genial|asombroso|impresionante)\b/.test(t)) return 'amazed';
   if (/\b(triste|me siento mal|deprimid\w*|llorar|llorando)\b/.test(t)) return 'cry';
-  if (/\b(tonto|estupido|inutil|callate|idiota)\b/.test(t)) return 'angry';
+  if (/\b(estupido|idiota)\b/.test(t)) return 'rage';
+  if (/\b(tonto|inutil|callate)\b/.test(t)) return 'angry';
+  if (/\b(miedo|me asusta|terror|susto)\b/.test(t)) return 'scared';
+  if (/\b(cansad[oa]|agotad[oa]|tengo sueno)\b/.test(t)) return 'tired';
+  if (/\b(aburrid[oa]|que aburrido)\b/.test(t)) return 'bored';
+  if (/\b(asco|que feo|guacala)\b/.test(t)) return 'disgusted';
+  if (/\b(guap[oa]|lind[oa]|bonit[oa]|precios[oa])\b/.test(t)) return 'flirty';
+  if (/\b(gane|ganamos|lo logre|lo logramos|aprobe)\b/.test(t)) return 'triumph';
+  if (/\b(en serio|de verdad|no te creo)\b/.test(t)) return 'incredulous';
+  if (/\b(enferm[oa]|me duele|resfriad[oa])\b/.test(t)) return 'concerned';
   if (/^(hola|buenos dias|buenas tardes)\b/.test(t)) return 'wink';
   const reply = r.reply || '';
   if (/^(Algo falló|No pude)/.test(reply)) return 'dead';
-  if (/^No (encontré|tengo)|todavía no lo sé/.test(reply)) return 'dizzy';
+  if (/^No (encontré|tengo)|todavía no lo sé/.test(reply)) return 'confused';
+  if (r.kind === 'wiki') return 'curious';
   if (['timer', 'alarm', 'reminder', 'focus'].includes(r.kind)) return 'determined';
   if (r.kind === 'task_add') return 'joy';
   return null;
@@ -509,6 +566,11 @@ function update(dt, now){
   const T = { w:m.w, h:m.h, r:m.r, lidL:(m.lidL ?? m.lid) + q.lid, angL:m.angL ?? m.ang, lidR:(m.lidR ?? m.lid) + q.lid, angR:m.angR ?? m.ang,
               bot:m.bot, tap:m.tap, ly:gy, lx:gx, lx2:gx, sc:m.sc, tilt:m.tilt + q.tilt, glow:m.glow, cx:F.cx, cy:F.cy, fs:F.fs,
               B: blinkTarget(now), bigL: q.big < 0 ? 1.12 : 1, bigR: q.big > 0 ? 1.12 : 1, G: gest && now < gest.until ? 1 : 0 };
+  const on = gest && now < gest.until ? gest.g : null;
+  if (on && on.shape) Object.assign(T, on.shape);
+  if (on && on.jitter) { T.lx += (Math.random() - .5) * 7 * on.jitter; T.ly += (Math.random() - .5) * 3 * on.jitter; }
+  const br = (on && on.brows) || (!on && m.brows) || {}; // eyebrows: the expression's, else the mood's, else none
+  for (const s of ['L', 'R']) { const b = br[s]; T['b' + s + 'o'] = b ? 1 : 0; T['b' + s + 'y'] = b ? b[0] : P['b' + s + 'y']; T['b' + s + 'a'] = b ? b[1] : P['b' + s + 'a']; }
   if (gest && now > gest.until && P.G < .02) gest = null;
   for (const k in T) { // damped springs: slightly underdamped so moves feel organic; the blink spring bounces on reopening
     const K = STIFF[k] || 160, D = 2 * Math.sqrt(K) * (ZETA[k] || .72);
@@ -562,6 +624,31 @@ function eye(x, w, h, r, tap, wob, t, lid, ang, bot, side, c, glow){
   ctx.restore();
 }
 
+// A filled eyebrow over one eye: a thick, slightly arched capsule. lift in px, ang + = inner end down (angry).
+function brow(x, w, top, lift, ang, side, alpha, c){
+  const y = top - 18 - lift, inner = -side * w * .38, outer = side * w * .44;
+  const yi = y + ang * w * .5, yo = y - ang * w * .18;
+  ctx.save(); ctx.translate(x, 0);
+  ctx.strokeStyle = `rgba(${c},${alpha})`; ctx.lineWidth = 13; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(inner, yi); ctx.quadraticCurveTo((inner + outer) / 2, Math.min(yi, yo) - 7, outer, yo); ctx.stroke();
+  ctx.restore();
+}
+
+// The face's frame: colorless liquid glass, very faint (a rim of light and a hint of fill), so the face reads as a
+// shape without competing with the eyes. Gradients only: blur and shadows are too slow on this chip.
+function bezel(bob, fx){
+  const s = P.fs * P.sc, W = 440, H = 304;
+  ctx.save(); ctx.translate(P.cx + fx * P.fs, P.cy + bob * P.fs * .4); ctx.rotate(P.tilt * .4); ctx.scale(s, s);
+  blob(W, H, .42, 0, 0, 0, 0);
+  const f = ctx.createLinearGradient(0, -H/2, 0, H/2);
+  f.addColorStop(0, 'rgba(255,255,255,.035)'); f.addColorStop(.45, 'rgba(255,255,255,.008)'); f.addColorStop(1, 'rgba(255,255,255,.02)');
+  ctx.fillStyle = f; ctx.fill();
+  const e = ctx.createLinearGradient(-W/2, -H/2, W/2, H/2); // one rim, brightest where the "light" hits (top left)
+  e.addColorStop(0, 'rgba(255,255,255,.2)'); e.addColorStop(.3, 'rgba(255,255,255,.05)'); e.addColorStop(.7, 'rgba(255,255,255,.022)'); e.addColorStop(1, 'rgba(255,255,255,.09)');
+  ctx.strokeStyle = e; ctx.lineWidth = 1.2 / s; ctx.stroke();
+  ctx.restore();
+}
+
 function draw(now){
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, 960, 480);
   const t = now / 1000, c = col.map(Math.round).join(',');
@@ -574,8 +661,12 @@ function draw(now){
   const sx = 1 + clamp(vx/2600, 0, .16) - clamp(vy/3600, 0, .1), sy = 1 + clamp(vy/2600, 0, .16) - clamp(vx/3600, 0, .1);
   const lookDown = clamp(P.ly/90, 0, .18), lookUp = clamp(-P.ly/400, 0, .08); // lids follow the gaze
   const wob = .012 + sp*.03 + li*.02;
+  const gg = gest && gest.g, gp = clamp(P.G, 0, 1); // expressions without cartoon eyes shake / hop the whole face
+  const fx = gg && gg.shape && gg.shake ? Math.sin(t*46) * 3 * gg.shake * gp : 0;
+  const fy = gg && !gg.L && !gg.R && gg.hop ? -Math.abs(Math.sin(t*7)) * 9 * gg.hop * gp : 0;
+  bezel(bob + fy, fx);
   ctx.save();
-  ctx.translate(P.cx + (P.lx + micro)*P.fs, P.cy + (P.ly + bob)*P.fs);
+  ctx.translate(P.cx + (P.lx + micro + fx)*P.fs, P.cy + (P.ly + bob + fy)*P.fs);
   ctx.rotate(P.tilt);
   const s = P.fs * P.sc * (1 + li*.05) * (1 + .012*Math.sin(t*1.6)); ctx.scale(s, s);
   if (A.listen > .01) for (let i = 0; i < 2; i++) { // audio-reactive rings
@@ -593,6 +684,8 @@ function draw(now){
         (side < 0 ? P.lidL : P.lidR) + lookDown, side < 0 ? P.angL : P.angR, P.bot, side, c, glow);
     const pop = clamp((P.G - .3) / .7, 0, 1.4); // ...and the cartoon eye springs in, overshooting a little
     if (gk && pop > .01) glyph(gk, x, P.w * persp * pop, side, t, c, gest.g);
+    const bo = side < 0 ? P.bLo : P.bRo; // brows sit over the eye's full height, so a squint doesn't drag them down
+    if (bo > .02) brow(x, w * persp * big, -P.h * persp * big / 2, side < 0 ? P.bLy : P.bRy, side < 0 ? P.bLa : P.bRa, side, clamp(bo, 0, 1), c);
   }
   if (A.think > .01) for (let i = 0; i < 3; i++) {
     const a = .25 + .75*Math.max(0, Math.sin(t*6 - i*.9));
@@ -934,7 +1027,7 @@ function schedRows(){
     <div style="flex:1"><small>${KIND[x.kind].name}</small>${esc(x.label)}</div>
     <b class="when" data-when="${x.id}">${x.kind === 'timer' ? fmtDur((x.at - Date.now()) / 1000) : whenText(x.at)}</b>
     <button class="x sm" data-a="schedDel" data-v="${x.id}" aria-label="Quitar">×</button></div>`).join('')
-    : '<p class="empty">Nada programado. Di «Jarvis, pon un temporizador de diez minutos».</p>';
+    : '<p class="empty">Nada programado. Di «Hey Jarvis» y luego «pon un temporizador de diez minutos».</p>';
 }
 function refreshSchedUI(){
   if (S.hud === 'clock') $('#schedList').innerHTML = schedRows();
@@ -1019,17 +1112,23 @@ function interpret(raw){
   if (/\b(muestrame|ensename|haz) (tus|todas tus) caras\b/.test(t)) {
     const all = Object.keys(GESTURES);
     return { kind:'faces', mood:'happy', reply:'Mira, estas son mis caras.',
-             act(){ all.forEach((g, i) => setTimeout(() => gesture(g), i * 2400)); } };
+             act(){ all.forEach((g, i) => setTimeout(() => gesture(g), i * 2100)); } };
   }
   const faceM = t.match(/\b(?:pon|haz|hazme|muestrame)(?: una)? cara (?:de )?(\w+)/);
   if (faceM) {
-    const FACE_WORDS = { feliz:'joy', contento:'joy', alegre:'joy', amor:'love', enamorado:'love', risa:'laugh', riendo:'laugh',
-      sorpresa:'amazed', asombro:'amazed', asombrado:'amazed', estrellas:'amazed', mareado:'dizzy', mareo:'dizzy', confundido:'dizzy',
-      muerto:'dead', triste:'cry', llorando:'cry', enojado:'angry', molesto:'angry', bravo:'angry', furioso:'angry',
-      guino:'wink', picaro:'wink', decidido:'determined', concentrado:'determined', motivado:'determined' };
+    const FACE_WORDS = { feliz:'joy', contento:'pleased', alegre:'joy', amor:'love', enamorado:'love', risa:'laugh', riendo:'laugh',
+      sorpresa:'shocked', sorprendido:'shocked', asombro:'amazed', asombrado:'amazed', estrellas:'amazed', mareado:'dizzy', mareo:'dizzy',
+      confundido:'confused', confusion:'confused', muerto:'dead', triste:'cry', llorando:'cry', enojado:'angry', molesto:'irritated',
+      bravo:'angry', furioso:'rage', rabia:'rage', guino:'wink', picaro:'devious', malvado:'devious', decidido:'determined',
+      concentrado:'determined', motivado:'determined', curioso:'curious', coqueto:'flirty', nervioso:'nervous', miedo:'scared',
+      asustado:'scared', cansado:'tired', sueno:'tired', irritado:'irritated', wtf:'wtf', que:'wtf', asco:'disgusted', disgusto:'disgusted',
+      seguro:'confident', confiado:'confident', borracho:'drunk', preocupado:'concerned', puchero:'pouty', berrinche:'pouty',
+      enfermo:'sick', verguenza:'shame', avergonzado:'shame', incredulo:'incredulous', aburrido:'bored', creido:'snooty',
+      frio:'cold', serio:'cold', pensativo:'pensive', emocionado:'excited', triunfo:'triumph', ganador:'triumph', loco:'silly',
+      tonto:'silly', tranquilo:'calm', calmado:'calm' };
     const g = FACE_WORDS[faceM[1]];
     return g ? { kind:'face', gesture:g, mood:'idle', reply:'¿Así?' }
-             : { kind:'face', gesture:'dizzy', mood:'idle', reply:`No sé poner cara de ${faceM[1]}. Prueba: feliz, amor, risa, sorpresa, triste, enojado o mareado.` };
+             : { kind:'face', gesture:'confused', mood:'idle', reply:`No sé poner cara de ${faceM[1]}. Prueba: feliz, curioso, coqueto, asustado, aburrido, pícaro o enojado.` };
   }
 
   // ---- volume / brightness (stayBack: said from inside Spotify, Jarvis doesn't jump in front)
@@ -1371,7 +1470,7 @@ const jarvisVoice = {
     if (!seen) { S.faceAt = now; S.face = false; return; }
     if (napping && S.presence !== 'bed') nap(false); // at night, lying in front of it doesn't turn the screen on
     if (!S.face && now - (S.faceAt || -1e9) > 30000 && S.mood === 'idle') { // someone arrives: a happy hello
-      gesture(['joy', 'love', 'wink'][Math.floor(Math.random() * 3)]);
+      gesture(pickOne(['joy', 'love', 'wink', 'excited', 'pleased']));
     }
     S.face = true; S.faceAt = now;
     if (!['idle', 'happy', 'listening'].includes(S.mood)) return;
@@ -1689,11 +1788,11 @@ const RENDER = {
     return `${head('Tu día', 'Agenda y tareas')}<div class="grid2">
       <div class="tile scroll"><div class="tile-h">${today}</div>${items.length ? items.map(x =>
         `<div class="ev"><b>${hm(new Date(x.at))}</b><i class="bar" style="background:${KIND[x.kind].c}"></i><div>${esc(x.label)}<small>${KIND[x.kind].name}</small></div></div>`).join('')
-        : '<p class="empty">Nada programado para hoy. Di «Jarvis, recuérdame…».</p>'}</div>
+        : '<p class="empty">Nada programado para hoy. Di «Hey Jarvis» y luego «recuérdame…».</p>'}</div>
       <div class="tile scroll"><div class="tile-h">Tareas</div>
         <div class="row"><input class="inp" id="taskIn" placeholder="Nueva tarea…" enterkeyhint="done"><button class="btn-pill" style="margin:0" data-a="taskAdd" aria-label="Agregar tarea">+</button></div>
         ${S.tasks.map((k, i) => `<div class="task-row"><button class="task ${k.done ? 'done' : ''}" data-a="task" data-v="${i}"><i class="chk"></i>${esc(k.text)}</button>
-          <button class="x sm" data-a="taskDel" data-v="${i}" aria-label="Borrar tarea">×</button></div>`).join('') || '<p class="empty">Sin tareas. Di «Jarvis, agrega comprar pan a mis tareas».</p>'}
+          <button class="x sm" data-a="taskDel" data-v="${i}" aria-label="Borrar tarea">×</button></div>`).join('') || '<p class="empty">Sin tareas. Di «Hey Jarvis» y luego «agrega comprar pan a mis tareas».</p>'}
       </div></div>`;
   },
   clock: () => `${head('Reloj', 'Temporizadores y alarmas')}
@@ -1708,7 +1807,7 @@ const RENDER = {
   },
   weather: () => {
     const w = S.weather;
-    if (!w) return `${head('Clima', 'Sin datos')}<p class="empty">Dime tu ciudad: «Jarvis, mi ciudad es…».</p>`;
+    if (!w) return `${head('Clima', 'Sin datos')}<p class="empty">Di «Hey Jarvis» y luego «mi ciudad es…».</p>`;
     const c = w.current, d = w.daily, [txt, ico] = wmo(c.weather_code), [, ico2] = wmo(d.weather_code[1]);
     return `${head('Clima', esc(S.city.name + (S.city.country ? ', ' + S.city.country : '')))}<div class="wx">
       <div class="tile wx-now"><div class="wx-ico">${ico}</div><div><div class="wx-t">${Math.round(c.temperature_2m)}°</div><div class="wx-d">${txt || '—'}</div>
@@ -1720,7 +1819,7 @@ const RENDER = {
       ? S.inbox.map(m => `<div class="msg ${m.read ? '' : 'new'}"><small>${esc(m.from)} · ${hm(m.time)}</small>${esc(m.text)}</div>`).join('')
       : '<p class="empty">Sin mensajes. Envía uno desde tu teléfono.</p>'}</div>${S.inbox.some(m => !m.read) ? '<button class="btn-pill" data-a="read">Marcar como leídos</button>' : ''}`,
   apps: () => { const list = installedApps(true);
-    return `${head('Android', `${list.length} apps · di «Jarvis, abre…»`)}<div class="apps scroll">${list.map(a =>
+    return `${head('Android', `${list.length} apps · di «Hey Jarvis, abre…»`)}<div class="apps scroll">${list.map(a =>
       `<button class="app" data-a="app" data-v="${esc(a.pkg)}">${a.icon ? `<img class="ico" src="data:image/png;base64,${a.icon}" alt="">`
         : `<i class="ico" style="background:#3a3d46">${esc(a.label[0] || '?')}</i>`}<span>${esc(a.label)}</span></button>`).join('')}</div>`; },
   focus: () => `${head('Modo concentración', 'Enfoque profundo')}<div class="focus">
@@ -1744,10 +1843,13 @@ function armHudTimer(){
   clearTimeout(hudTimer);
   hudTimer = setTimeout(() => { if (S.hud && S.hud !== 'focus' && S.hud !== 'ring' && document.activeElement.id !== 'taskIn') closeHud(); }, CONFIG.HUD_TIMEOUT_MS);
 }
+const HUD_TINT = { weather:'90,170,255', calendar:'70,220,150', clock:'255,140,60', ring:'255,90,60', light:'255,190,90',
+                   focus:'170,120,255', apps:'190,200,225', inbox:'80,210,220', info:'120,140,255', claude:'217,119,87' };
 function openHud(type, room){
   const was = !!S.hud;
   if (room) S.room = room;
   S.hud = type; hudEl.innerHTML = RENDER[type]();
+  hudEl.style.setProperty('--tint', HUD_TINT[type] || '140,160,255'); // each card glows from below in its own color
   stage.classList.add('hud-open'); setNav(type); armHudTimer();
   if (type === 'light') updateLightUI();
   if (type === 'focus') updateFocusUI();
@@ -1894,7 +1996,7 @@ $('#conn').innerHTML = [
    ['cómo llego desde mi casa hasta el Jockey Plaza', 'mi casa', 'jockey plaza'], ['cuánto me demoro al estadio nacional desde Lince', 'lince', 'estadio nacional'],
    ['cuánto me demoro de San Juan de Lurigancho a Miraflores', 'san juan de lurigancho', 'miraflores']]
   .forEach(([s, f, to]) => { const r = interpret(s); console.assert(r.from == f && fold(r.to) === to, 'route', s, '->', r.from, r.to); });
-  [['pon cara de enojado', 'angry'], ['hazme una cara triste', 'cry'], ['pon cara de sorpresa', 'amazed']]
+  [['pon cara de enojado', 'angry'], ['hazme una cara triste', 'cry'], ['pon cara de sorpresa', 'shocked'], ['pon cara de pícaro', 'devious'], ['pon cara de aburrido', 'bored'], ['pon cara de asustado', 'scared']]
   .forEach(([s, g]) => console.assert(interpret(s).gesture === g, 'face', s, '->', interpret(s).gesture));
   [['gracias jarvis', {}, 'love'], ['jajaja', {}, 'laugh'], ['hola', {}, 'wink'], ['que hora es', { kind:'time' }, null],
    ['pon un temporizador', { kind:'timer' }, 'determined'], ['x', { reply:'No pude consultar el clima.' }, 'dead']]

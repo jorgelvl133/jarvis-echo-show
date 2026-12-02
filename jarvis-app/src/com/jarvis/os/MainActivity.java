@@ -464,15 +464,28 @@ public class MainActivity extends Activity {
 
     private boolean isPausedState;
 
+    // Android's bars must never show. Immersive mode can be lost without a focus change (after a reinstall, when
+    // another app's window or a system dialog passes over): hide them again whenever they come back.
+    private final Runnable hideBars = new Runnable() { public void run() {
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+    } };
+    private boolean barsWatched;
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        if (!barsWatched) {
+            barsWatched = true;
+            getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(new View.OnSystemUiVisibilityChangeListener() {
+                public void onSystemUiVisibilityChange(int v) {
+                    if ((v & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0) { web.removeCallbacks(hideBars); web.postDelayed(hideBars, 1500); }
+                }
+            });
         }
+        if (hasFocus) hideBars.run();
     }
 
     @Override
@@ -480,7 +493,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onResume() {
-        super.onResume(); isPausedState = false; resumeMic(); js("jarvisVoice.visible(true)");
+        super.onResume(); isPausedState = false; resumeMic(); js("jarvisVoice.visible(true)"); hideBars.run();
         if (faces != null) faces.start();
     }
 
