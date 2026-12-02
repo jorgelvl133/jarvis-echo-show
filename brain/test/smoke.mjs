@@ -192,6 +192,46 @@ if (!LIGHT) {
   ok((await api('/api/search', { method: 'POST', body: {} })).status === 400, 'search without q -> 400');
 }
 
+if (!LIGHT) {
+  // --- the day: calendar (served here as a secret iCal address), weather, notices, morning and night briefs
+  const { createServer } = await import('node:http');
+  const pad = n => String(n).padStart(2, '0'), z = t => { const d = new Date(t); return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}00Z`; };
+  const soon = Date.now() + 15 * 60e3;
+  const ics = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:smoke-1', 'DTSTART:' + z(soon), 'DTEND:' + z(soon + 3600e3), 'SUMMARY:Reunión de prueba', 'LOCATION:FAUA', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const srv = createServer((q, res) => { res.setHeader('Content-Type', 'text/calendar'); res.end(q.url === '/cal.ics' ? ics : 'nope'); });
+  await new Promise(res => srv.listen(0, '127.0.0.1', res));
+  const calUrl = `http://127.0.0.1:${srv.address().port}/cal.ics`;
+  ok((await api('/api/calendar', { method: 'POST', body: { url: 'ftp://x' } })).status === 400, 'calendar: bad address -> 400');
+  ok((await api('/api/calendar', { method: 'POST', body: { url: calUrl.replace('cal.ics', 'other') } })).status === 400, 'calendar: not a calendar -> 400');
+  r = await api('/api/calendar', { method: 'POST', body: { url: calUrl } });
+  ok(r.status === 200 && r.j.connected && r.j.events.some(e => e.title === 'Reunión de prueba' && e.location === 'FAUA'), 'calendar connected and read', JSON.stringify(r.j));
+  r = await api('/api/nudges', { method: 'POST', body: { dry: true } });
+  ok(r.status === 200 && r.j.dry && r.j.ready.some(c => c.id.startsWith('cal:smoke-1') && /Reunión de prueba/.test(c.text)), 'notice: event in 15 minutes', JSON.stringify(r.j));
+  // 50 minutes of YouTube on a Wednesday morning -> the leisure notice (a dry run "at" that moment)
+  const wed = Date.UTC(2026, 10, 25, 15, 0); // Wed Nov 25 2026, 10:00 in Lima
+  await api('/api/activity', { method: 'POST', device: 'pc-test', body: { sessions: [{ app: 'Chrome', title: 'YouTube - Lofi', start: wed - 50 * 60e3, end: wed - 60e3 }], now: { app: 'Chrome', title: 'YouTube', idle: 4 } } });
+  r = await api('/api/nudges', { method: 'POST', body: { dry: true, at: wed } });
+  ok(r.j.candidates.some(c => c.id === 'ocio' && /50 minutos/.test(c.text) && c.to === 'pc'), 'notice: too long on YouTube, to the PC', JSON.stringify(r.j.candidates));
+  r = await api('/api/nudges', { method: 'POST', body: { dry: true, at: wed - 30 * 60e3 } });
+  ok(!r.j.candidates.some(c => c.id === 'ocio'), 'notice: a short break stays quiet');
+  r = await api('/api/weather');
+  ok(r.status === 200 && r.j.weather && Number.isFinite(r.j.weather.hoy.max), 'weather from the brain', JSON.stringify(r.j));
+  r = await api('/api/brief', { method: 'POST', device: 'echo-test', body: { kind: 'morning', fresh: true } });
+  ok(r.status === 200 && r.j.text.length > 40 && r.j.kind === 'morning', 'morning brief', JSON.stringify(r.j));
+  console.log('  brief:', r.j.text);
+  const again = await api('/api/brief', { method: 'POST', device: 'pc-test', body: { kind: 'morning' } });
+  ok(again.j.cached && again.j.text === r.j.text, 'brief asked twice at once: written once');
+  r = await api('/api/brief', { method: 'POST', device: 'echo-test', body: { kind: 'night', fresh: true } });
+  ok(r.status === 200 && r.j.text.length > 30 && r.j.kind === 'night', 'night brief', JSON.stringify(r.j));
+  console.log('  close:', r.j.text);
+  r = await api('/api/calendar', { method: 'POST', body: { url: '' } });
+  ok(r.j.connected === false, 'calendar disconnected');
+  srv.close();
+} else {
+  r = await api('/api/nudges', { method: 'POST', body: { dry: true } });
+  ok(r.status === 200 && Array.isArray(r.j.candidates), 'notices dry run', JSON.stringify(r.j));
+}
+
 // --- ask: real Gemini call that must use the memory
 r = await api('/api/ask', { method: 'POST', device: 'pc-test', body: { text: LIGHT ? 'Responde solo: listo' : '¿Cómo se llama mi perro?' } });
 ok(r.status === 200 && typeof r.j.reply === 'string' && r.j.reply.length > 0, 'ask answers', JSON.stringify(r.j));

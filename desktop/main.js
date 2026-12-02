@@ -278,6 +278,10 @@ function connect() {
       const to = String(m.from || '').startsWith('echo') ? 'echo' : m.from;
       doPower(m.action, m.from || 'otro equipo').then(r => api('/api/say', { text: r.word + '.', to })).catch(() => {});
     }
+    else if (m.type === 'nudge' && m.to === 'pc' && (!focus || String(m.id).startsWith('cal:'))) { // a notice from the brain; a focus block only lets the calendar through
+      new Notification({ title: 'Jarvis', body: m.text }).show();
+      send('mood', 'confused'); setTimeout(() => !busy && send('mood', 'idle'), 2500);
+    }
     else if (m.type === 'messages' && m.from !== DEVICE) send('history-changed');
     else if ((m.type === 'analytics' || m.type === 'changes') && m.from !== DEVICE) send('data-changed');
   };
@@ -287,7 +291,7 @@ function connect() {
 setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); }, 25000);
 
 /* ---------- activity ---------- */
-const tracker = new Tracker({ send: body => api('/api/activity', body), exclude: settings.exclude });
+const tracker = new Tracker({ send: body => api('/api/activity', body.now ? { ...body, now: { ...body.now, idle: powerMonitor.getSystemIdleTime() } } : body), exclude: settings.exclude });
 let meter = null;
 function onPaired() {
   send('state', state()); connect(); tracker.setPaused(settings.paused); tracker.start(); reportNetwork(); setInterval(reportNetwork, 30 * 60000);

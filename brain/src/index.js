@@ -13,6 +13,7 @@
 //  - a `data` JSON column on each table carries new fields without migrations.
 
 import { DurableObject } from 'cloudflare:workers';
+import { eventsBetween, parts, zoned } from './ics.js';
 
 const TZ_DEFAULT = 'America/Lima';
 const MODELS = ['gemini-flash-lite-latest', 'gemini-3.1-flash-lite']; // fastest first; the second if the first is down
@@ -70,6 +71,7 @@ const MIGRATIONS = [
 ];
 // deeper thinking (analysis, plans, images, voice) at low thinking effort: ~5 s. Measured Dec 2026: 3.5-flash ~30 s, flash-latest often 503.
 const MODELS_SMART = ['gemini-3-flash-preview', 'gemini-flash-lite-latest'];
+const MODELS_BRIEF = [...MODELS_SMART, 'gemini-3.1-flash-lite']; // the daily reports: every model before the plain fallback
 const THINK_LOW = new Set(['gemini-3-flash-preview']);
 // what kind of time each app / window is (title beats app: YouTube in Chrome is leisure). User overrides: setting "categories".
 const CATEGORIES = [
@@ -161,6 +163,7 @@ export class Brain extends DurableObject {
     try {
       if (path === '/api/ws') return this.openSocket(req, device);
       if (path !== '/api/pair/claim') this.seen(device);
+      this.ensureAlarm();
       const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
       switch (path) {
         case '/api/sync':
@@ -184,6 +187,10 @@ export class Brain extends DurableObject {
         case '/api/pair/new': return json(this.pairNew());
         case '/api/pair/claim': return json(...this.pairClaim(body));
         case '/api/stats': return json(this.stats());
+        case '/api/brief': return json(await this.brief(body, device));
+        case '/api/calendar': return json(await this.calendarApi(req.method, body, Number(url.searchParams.get('days') || 1)));
+        case '/api/weather': return json({ weather: await this.weather() });
+        case '/api/nudges': return json(await this.nudgeTick(Number(body.at) || Date.now(), { dry: body.dry !== false }));
       }
       return json({ error: 'not found' }, 404);
     } catch (e) {
@@ -553,6 +560,7 @@ export class Brain extends DurableObject {
     const city = s.city && s.city.name ? `${s.city.name}${s.city.country ? ', ' + s.city.country : ''}` : 'Perú';
     const mems = await this.relevantMemories(text);
     const tasks = this.sql.exec(`SELECT text FROM tasks WHERE deleted = 0 AND done = 0 ORDER BY coalesce(due, 9e15), created LIMIT 8`).toArray().map(r => r.text);
+    const day0 = startOfDay(tz), cal = await this.calendar(day0, day0 + 2 * 86400e3, { cached: true });
     const soon = this.sql.exec(`SELECT kind, at, label FROM schedule WHERE deleted = 0 AND at > ? ORDER BY at LIMIT 5`, now.getTime()).toArray()
       .map(r => `${r.label} (${new Date(r.at).toLocaleString('es-PE', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit' })})`);
     return [
@@ -562,6 +570,7 @@ export class Brain extends DurableObject {
       mems.length ? `Lo que sabes de él (úsalo solo si viene al caso): ${mems.join(' | ')}` : '',
       tasks.length ? `Sus pendientes: ${tasks.join('; ')}.` : '',
       soon.length ? `Próximo en su agenda: ${soon.join('; ')}.` : '',
+      cal && cal.length ? 'Su Google Calendar (hoy y mañana): ' + cal.slice(0, 12).map(e => `${e.title} (${new Date(e.start).toLocaleString('es-PE', { timeZone: tz, weekday: 'short', ...(!e.allDay && { hour: 'numeric', minute: '2-digit' }) })}${e.location ? ', ' + e.location : ''})`).join('; ') + '.' : '',
       this.activityLine(tz),
       this.statsLine(),
       typeof s.persona === 'string' ? s.persona : '',
@@ -653,7 +662,7 @@ export class Brain extends DurableObject {
         start, end, Math.max(1, Math.round((end - start) / 1000)));
       n++;
     }
-    if (body.now && typeof body.now === 'object') this.setMeta('now:' + device, JSON.stringify({ app: String(body.now.app || '').slice(0, 80), title: String(body.now.title || '').slice(0, 300), project: body.now.project || null, at: Date.now() }));
+    if (body.now && typeof body.now === 'object') this.setMeta('now:' + device, JSON.stringify({ app: String(body.now.app || '').slice(0, 80), title: String(body.now.title || '').slice(0, 300), project: body.now.project || null, idle: Math.max(0, Number(body.now.idle) || 0), at: Date.now() }));
     if (n) this.sql.exec(`DELETE FROM activity WHERE start < ?`, Date.now() - 400 * 86400e3); // keep about a year
     return { ok: true, n };
   }
@@ -734,6 +743,191 @@ export class Brain extends DurableObject {
     throw Object.assign(new Error(lastErr), { status: 502 });
   }
 
+  /* ---------------- the day: morning brief, nudges, night close ---------------- */
+
+  /** Weather in the user's city (Open-Meteo, no key), cached 30 minutes: now, today and tomorrow. */
+  async weather() {
+    if (this.wx && Date.now() - this.wx.at < 30 * 60000) return this.wx.w;
+    const c = this.settingsMap().city || {}, lat = Number(c.lat ?? -12.0464), lon = Number(c.lon ?? -77.0428);
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code` +
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=2', { signal: AbortSignal.timeout(5000) });
+      if (!r.ok) return null;
+      const j = await r.json(), d = j.daily;
+      const day = i => ({ cielo: sky(d.weather_code[i]), max: Math.round(d.temperature_2m_max[i]), min: Math.round(d.temperature_2m_min[i]), lluvia: d.precipitation_probability_max[i] });
+      const w = { ciudad: c.name || 'Lima', ahora: { temp: Math.round(j.current.temperature_2m), cielo: sky(j.current.weather_code) }, hoy: day(0), manana: day(1) };
+      this.wx = { at: Date.now(), w };
+      return w;
+    } catch (e) { console.warn('weather', e.message); return null; }
+  }
+
+  /** Google Calendar events in [from, to) from the secret iCal address (cached 15 minutes). null if not connected.
+   *  cached: never wait for the download (answers from the last copy and refreshes it in the background). */
+  async calendar(from, to, { cached = false } = {}) {
+    const url = this.getMeta('calendarUrl');
+    if (!url) return null;
+    if (!(this.ics && Date.now() - this.ics.at < 15 * 60000)) {
+      const get = fetch(url, { signal: AbortSignal.timeout(8000) }).then(async r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        this.ics = { at: Date.now(), text: (await r.text()).slice(0, 4e6) };
+      });
+      if (cached) this.later(get); else await get.catch(e => console.warn('calendar', e.message));
+    }
+    return this.ics ? eventsBetween(this.ics.text, from, to, this.settingsMap().tz || TZ_DEFAULT) : null;
+  }
+
+  /** POST {url}: connect (or, empty, disconnect) the calendar. GET: the next `days` days of events. */
+  async calendarApi(method, body, days) {
+    if (method === 'POST') {
+      const url = String(body.url || '').trim().replace(/^webcal:/i, 'https:');
+      // plain http only for the local test server
+      if (url && !/^https:\/\/\S+$/.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url)) throw Object.assign(new Error('url: la dirección secreta en formato iCal (https://...)'), { status: 400 });
+      if (url) {
+        const r = await fetch(url, { signal: AbortSignal.timeout(8000) }).catch(() => null), text = r && r.ok ? await r.text() : '';
+        if (!text.includes('BEGIN:VCALENDAR')) throw Object.assign(new Error('esa dirección no devolvió un calendario'), { status: 400 });
+        this.ics = { at: Date.now(), text: text.slice(0, 4e6) };
+      } else this.ics = null;
+      this.setMeta('calendarUrl', url);
+    }
+    const from = startOfDay(this.settingsMap().tz || TZ_DEFAULT);
+    const events = await this.calendar(from, from + Math.min(31, Math.max(1, days)) * 86400e3);
+    return { connected: !!this.getMeta('calendarUrl'), events: events || [] };
+  }
+
+  /** The morning report or the end-of-day close, to be read aloud. The device says the greeting and the time first,
+   *  while this is being written. {kind: 'morning'|'night', fresh}. */
+  async brief(body, device) {
+    const kind = body.kind === 'night' ? 'night' : 'morning';
+    const prev = JSON.parse(this.getMeta('brief:' + kind) || 'null');
+    if (!body.fresh && prev && Date.now() - prev.at < 10 * 60000) return { ...prev, cached: true }; // Echo and PC asking at once
+    const s = this.settingsMap(), tz = s.tz || TZ_DEFAULT, now = Date.now(), L = local(now, tz), today0 = startOfDay(tz);
+    const a = this.analytics(7), h = x => Math.round(x / 360) / 10, hm = t => clock(t, tz), goals = s.goals || {};
+    const ev = e => ({ titulo: e.title, hora: e.allDay ? 'todo el día' : hm(e.start), lugar: e.location || undefined });
+    const day = kind === 'night' ? today0 + 86400e3 : today0, events = (await this.calendar(day, day + 86400e3)) || [];
+    const w = await this.weather(), yday = a.daily.find(d => d.date === local(today0 - 3600e3, tz).date);
+    const due = t => t.due ? (t.due < today0 ? 'vencida' : t.due < today0 + 86400e3 ? 'hoy ' + hm(t.due) : new Date(t.due).toLocaleDateString('es-PE', { timeZone: tz, weekday: 'long', day: 'numeric' })) : undefined;
+    const alarm = this.sql.exec(`SELECT label, at FROM schedule WHERE deleted = 0 AND kind = 'alarm' AND at > ? ORDER BY at LIMIT 1`, now).toArray()[0];
+    const morning = JSON.parse(this.getMeta('brief:morning') || 'null');
+    const facts = {
+      dia: new Date(now).toLocaleDateString('es-PE', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' }), domingo: L.dow === 0,
+      clima: w && (kind === 'night' ? { manana: w.manana } : { ahora: w.ahora, hoy: w.hoy }),
+      [kind === 'night' ? 'agenda_de_manana' : 'agenda_de_hoy']: events.map(ev),
+      pendientes: a.openTasks.slice(0, 10).map(t => ({ tarea: t.text, vence: due(t) })),
+      lo_que_recuerdas: await this.relevantMemories('planes, pendientes, metas y proyectos de hoy y de esta semana', 8),
+      metas: { horas_de_trabajo_al_dia: goals.dailyWorkHours || null, proyectos_horas: goals.projects || null },
+      racha_dias: a.streak, mejor_hora: a.bestHour,
+      ...(kind === 'morning' ? {
+        ayer: yday ? { horas_trabajo: h(yday.trabajo), horas_en_pc: h(yday.total), horas_ocio: h(yday.ocio), eficiencia: yday.efficiency } : 'sin datos',
+      } : {
+        hoy: { horas_trabajo: h(a.today.work), horas_en_pc: h(a.today.total), eficiencia: a.today.efficiency, bloques_de_enfoque: a.today.focusBlocks,
+          sesiones_de_enfoque: a.today.focusSessions, tareas_hechas: a.today.tasksDone, avance_meta_pct: a.today.goalWork,
+          proyectos: a.projects.filter(p => p.last >= today0).slice(0, 4).map(p => p.project) },
+        lo_que_se_planteo_en_la_manana: morning && morning.date === L.date ? morning.text : null,
+        alarma: alarm ? hm(alarm.at) : null,
+      }),
+    };
+    const rules = kind === 'morning'
+      ? (L.dow === 0
+        ? 'Es domingo: haz una versión corta y tranquila. El clima en una frase, una frase tuya invitándolo a descansar y recargar, y solo lo imprescindible de la agenda si hay algo. Nada de metas de trabajo ni de cómo le fue ayer. Máximo 4 frases.'
+        : 'En este orden: 1) el clima de hoy en una frase natural (temperatura, cielo y si conviene casaca o paraguas); 2) una frase corta con tu personalidad, ingeniosa y distinta cada día, nada cursi; 3) lo pendiente de hoy: la agenda con horas, las tareas que vencen o importan y lo que recuerdes que tenía planeado; 4) cómo le fue ayer en una frase con números; 5) la meta de hoy, concreta. Máximo 8 frases.')
+      : 'En este orden: 1) cómo fue el día con números (horas de trabajo, eficiencia, enfoque, tareas hechas); 2) qué tanto se cumplieron las expectativas, comparando con su meta diaria y con lo que se planteó en la mañana: honesto pero amable, reconoce lo bueno y nombra lo que faltó; 3) lo primero de mañana (agenda, alarma y clima si importa); 4) una despedida corta con tu personalidad. Máximo 7 frases.';
+    const sys = `Eres Jarvis, el asistente personal de tu dueño: ingenioso, cálido, con humor seco y elegante, directo. ${typeof s.persona === 'string' ? s.persona : ''}\n` +
+      `Escribe ${kind === 'morning' ? 'el informe de la mañana' : 'el cierre del día'} que dirás en voz alta justo después de "${kind === 'morning' ? 'Buenos días, son las…' : 'Buenas noches.'}" (no saludes ni digas la hora). ` +
+      `${rules} Háblale de tú, en español de Perú, frases cortas para escuchar, sin listas, sin markdown, sin emojis. Si falta un dato, sáltalo sin mencionarlo. Redondea los números.`;
+    let text, model = 'local';
+    try { const out = await this.gemini(sys, [{ role: 'user', parts: [{ text: JSON.stringify(facts) }] }], [], MODELS_BRIEF, {}); text = out.text; model = out.model; }
+    catch (e) { console.warn('brief', e.message); text = briefFallback(kind, facts); }
+    const res = { kind, text, model, date: L.date, at: Date.now() };
+    this.setMeta('brief:' + kind, JSON.stringify(res));
+    this.addMessage('jarvis', text, device, 'brief:' + kind);
+    this.broadcast({ type: 'messages', from: device });
+    return res;
+  }
+
+  /** Every 5 minutes: look at the day and, only if something is off, say so (one notice at a time). */
+  async alarm() {
+    try { await this.nudgeTick(); } catch (e) { console.error('nudge', e && e.stack || e); }
+    await this.ctx.storage.setAlarm(Date.now() + NUDGE_EVERY);
+  }
+  ensureAlarm() {
+    if (this.alarmOk) return;
+    this.alarmOk = true;
+    this.later(this.ctx.storage.getAlarm().then(t => t || this.ctx.storage.setAlarm(Date.now() + NUDGE_EVERY)));
+  }
+
+  /** The notices that apply right now. They speak up only when the day goes off track; a good day stays quiet.
+   *  dry: list them without sending. Sent: one per run, to the PC if you're on it, else to the Echo. */
+  async nudgeTick(now = Date.now(), { dry = false } = {}) {
+    const s = this.settingsMap(), tz = s.tz || TZ_DEFAULT, L = local(now, tz), today0 = zoned(L.year, L.month, L.day, 0, 0, 0, tz);
+    const min = L.hour * 60 + L.minute, weekend = L.dow === 0 || L.dow === 6, goals = s.goals || {}, hm = t => clock(t, tz);
+    const pc = this.sql.exec(`SELECT val FROM meta WHERE k LIKE 'now:pc%'`).toArray().map(r => { try { return JSON.parse(r.val); } catch { return null; } })
+      .filter(Boolean).sort((a, b) => b.at - a.at)[0];
+    const pcOn = !!pc && now - pc.at < 3 * 60000, idle = pcOn ? Number(pc.idle) || 0 : Infinity, present = idle < 300;
+    const ov = this.overrides(s), cat = r => r.cat ??= this.category(r.app, r.title, ov);
+    const rows = this.sql.exec(`SELECT app, title, project, start, end, secs FROM activity WHERE start >= ? AND start < ? ORDER BY start`, today0 - 6 * 3600e3, now).toArray();
+    const run = (pred, gap) => { // the stretch that reaches now: matching rows joined across gaps shorter than `gap` (wall clock, so overlaps don't add up)
+      let edge = now, app = null;
+      for (let i = rows.length - 1; i >= 0 && edge - rows[i].end <= gap && pred(rows[i]); i--) { edge = Math.min(edge, rows[i].start); app ||= rows[i].app; }
+      return { span: now - edge, app };
+    };
+    const ocio = run(r => cat(r) === 'ocio', 3 * 60e3), use = run(() => true, 5 * 60e3);
+    const work = rows.filter(r => r.start >= today0 && cat(r) === 'trabajo').reduce((n, r) => n + r.secs, 0);
+    const mins = x => Math.round(x / 60), C = [];
+    const add = (id, text, o = {}) => C.push({ id, text, to: o.to || (pcOn && present ? 'pc' : 'echo'), every: o.every ?? 'day', urgent: !!o.urgent });
+    const quiet = min >= 23 * 60 || min < 7 * 60;
+    let a = null; const A = () => a ||= this.analytics(14);
+
+    for (const e of (await this.calendar(now, now + 21 * 60000, { cached: true })) || [])
+      if (!e.allDay && e.start - now >= 9 * 60000) add('cal:' + e.uid + ':' + e.start, `En ${Math.round((e.start - now) / 60000)} minutos tienes ${e.title}${e.location ? ', en ' + e.location : ''}.`, { urgent: true });
+    if (min >= 30 && min < 300 && pcOn && present) add('trasnoche', pick([`Ya son las ${hm(now)}. Lo que no termines hoy, mañana lo haces mejor y más rápido. ¿Guardamos y a dormir?`,
+      `${hm(now)} de la madrugada. Tu yo de mañana te pide que cierres esto. ¿Lo dejamos aquí?`]), { to: 'pc', every: 45, urgent: true });
+    if (!quiet) {
+      if (ocio.span >= 1000 * (weekend ? 90 : 40) * 60 && min >= 8 * 60 && min < 20 * 60) add('ocio', pick([`Llevas ${mins(ocio.span / 1000)} minutos en ${ocio.app}. ¿Volvemos a lo tuyo? Los videos no se van a ir.`,
+        `${mins(ocio.span / 1000)} minutos de ${ocio.app}. El descanso ya cumplió; ¿un bloque de 25 minutos y luego vuelves?`, `Aviso amistoso: ${mins(ocio.span / 1000)} minutos en ${ocio.app}. Lo que tenías pendiente sigue esperando.`]), { every: 60 });
+      if (use.span >= 110 * 60e3 && pcOn && present) add('pausa', pick([`Llevas ${dur(use.span / 1000)} seguidas en la PC. Párate, estira la espalda y toma agua.`,
+        `${dur(use.span / 1000)} sin despegarte de la pantalla. Cinco minutos de pausa y vuelves con la cabeza más clara.`]), { every: 120 });
+      if (!weekend && min >= 630 && min < 690 && pcOn && present && work < 15 * 60) add('arranque', pick([`Son las ${hm(now)} y el trabajo todavía no arranca. ¿Empezamos por lo más fácil para calentar?`,
+        `Ya son las ${hm(now)}. Elige una sola cosa para la próxima hora y te ayudo a no distraerte.`]));
+      if (goals.dailyWorkHours && !weekend) {
+        const pct = Math.round(work / (goals.dailyWorkHours * 3600) * 100);
+        if (L.hour === 15 && pct < 35) add('meta15', `Son las 3 y vas en ${pct}% de tu meta de ${goals.dailyWorkHours} horas. Un buen bloque ahora y la salvamos.`);
+        if (L.hour === 18 && pct < 65) add('meta18', `Vas en ${pct}% de la meta de hoy. Queda tiempo para un último empujón de una hora.`);
+      }
+      if (L.hour === 17) {
+        const due = this.sql.exec(`SELECT text FROM tasks WHERE deleted = 0 AND done = 0 AND due >= ? AND due < ?`, today0, today0 + 86400e3).toArray().map(r => r.text);
+        if (due.length) add('vencen', `Hoy vence${due.length > 1 ? 'n' : ''}: ${due.slice(0, 3).join('; ')}. Todavía estás a tiempo.`);
+      }
+      if (L.hour === 14 && L.minute < 40 && use.span >= 60 * 60e3) add('almuerzo', '¿Ya almorzaste? Llevas un buen rato pegado a la PC; come algo y vuelves.');
+      if (L.hour >= 20 && work < 3600 && A().streak >= 2) add('racha', `Tu racha de ${A().streak} días con al menos una hora de trabajo está en riesgo: hoy llevas ${dur(work)}. Con una hora la salvas.`);
+      if (!weekend && L.hour === A().bestHour && L.minute < 30 && pcOn && present && rows.length && cat(rows[rows.length - 1]) !== 'trabajo')
+        add('mejorhora', `Son las ${L.hour}:00, tu hora más productiva. Buen momento para lo más difícil del día.`);
+      if ((L.hour === 11 || L.hour === 16) && goals.projects) for (const p of Object.keys(goals.projects)) {
+        const last = this.sql.exec(`SELECT max(end) AS t FROM activity WHERE project = ?`, p).one().t;
+        if (last && now - last >= 3 * 86400e3) { add('proyecto:' + p, `${p} lleva ${Math.floor((now - last) / 86400e3)} días sin tocarse y tiene meta. ¿Le damos un rato hoy?`); break; }
+      }
+      if (L.dow === 0 && L.hour === 19) add('semana', `Domingo por la tarde: buen momento para revisar la semana. Llevas ${Math.round(A().daily.slice(-7).reduce((n, d) => n + d.trabajo, 0) / 3600)} horas de trabajo en 7 días. Pregúntame "¿cómo me fue esta semana?".`, { every: 'week' });
+      if (pcOn && idle >= 45 * 60 && idle < 4 * 3600) add('pcidle', `La PC lleva ${mins(idle)} minutos sin uso y sigue prendida. Si quieres, dime "suspende la PC".`, { to: 'echo', every: 180 });
+    }
+
+    const last = Number(this.getMeta('nudge:last') || 0);
+    const ready = C.filter(c => {
+      const t = Number(this.getMeta('nudge:' + c.id) || 0);
+      const cooled = !t || (c.every === 'day' ? local(t, tz).date !== L.date : c.every === 'week' ? now - t > 6 * 86400e3 : now - t >= c.every * 60000);
+      return cooled && (c.urgent || now - last >= NUDGE_GAP);
+    }).sort((x, y) => y.urgent - x.urgent);
+    if (dry) return { dry: true, at: now, candidates: C, ready };
+    const n = ready[0];
+    if (!n) return { sent: null };
+    this.setMeta('nudge:' + n.id, String(now));
+    this.setMeta('nudge:last', String(now));
+    this.addMessage('jarvis', n.text, 'brain', 'nudge');
+    this.broadcast({ type: 'nudge', id: n.id, text: n.text, to: n.to, at: now });
+    this.broadcast({ type: 'messages', from: 'brain' });
+    return { sent: n };
+  }
+
+  overrides(s) { return Object.entries(s.categories || {}).map(([k, cat]) => { try { return [new RegExp(k, 'i'), cat]; } catch { return null; } }).filter(Boolean); }
+
   /* ---------------- pairing a new device ---------------- */
 
   /** A 6-digit code, valid 5 minutes, that a new phone or PC trades for the key (typed once, never shown in full). */
@@ -786,6 +980,36 @@ function startOfDay(tz) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
     .formatToParts(now).filter(x => x.type !== 'literal').map(x => [x.type, Number(x.value)]));
   return now.getTime() - (((p.hour % 24) * 60 + p.minute) * 60 + p.second) * 1000 - now.getMilliseconds();
+}
+const NUDGE_EVERY = 5 * 60000, NUDGE_GAP = 20 * 60000; // check the day every 5 min; at least 20 min between notices (the calendar skips the wait)
+/** Wall clock in tz: {year, month, day, hour, minute, second, dow (0 = Sunday), date 'YYYY-MM-DD'}. */
+function local(t, tz) {
+  const p = parts(t, tz), two = n => String(n).padStart(2, '0');
+  return { ...p, dow: new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay(), date: `${p.year}-${two(p.month)}-${two(p.day)}` };
+}
+const clock = (t, tz) => new Date(t).toLocaleTimeString('es-PE', { timeZone: tz, hour: 'numeric', minute: '2-digit' });
+const pick = a => a[Math.floor(Math.random() * a.length)];
+/** WMO weather code -> words. */
+function sky(c) {
+  return c === 0 ? 'despejado' : c <= 2 ? 'parcialmente nublado' : c === 3 ? 'nublado' : c <= 48 ? 'con neblina' : c <= 57 ? 'con llovizna'
+    : c <= 67 ? 'con lluvia' : c <= 77 ? 'con nieve' : c <= 82 ? 'con chubascos' : 'con tormenta';
+}
+/** When Gemini doesn't answer: the same report, plainer. */
+function briefFallback(kind, f) {
+  const out = [], c = f.clima, ag = f.agenda_de_hoy || f.agenda_de_manana || [];
+  if (kind === 'morning') {
+    if (c) out.push(`Ahora hay ${c.ahora.temp} grados, ${c.ahora.cielo}; máxima de ${c.hoy.max}${c.hoy.lluvia >= 40 ? ', y puede llover' : ''}.`);
+    out.push(f.domingo ? 'Es domingo: hoy toca descansar.' : 'A darle con todo.');
+    if (ag.length) out.push('En tu agenda: ' + ag.slice(0, 3).map(e => `${e.titulo} a las ${e.hora}`).join(', ') + '.');
+    if (!f.domingo && f.pendientes.length) out.push('Pendiente: ' + f.pendientes.slice(0, 3).map(t => t.tarea).join(', ') + '.');
+    if (!f.domingo && f.ayer && f.ayer.horas_trabajo !== undefined) out.push(`Ayer trabajaste ${f.ayer.horas_trabajo} horas.`);
+  } else {
+    out.push(`Hoy trabajaste ${f.hoy.horas_trabajo} horas${f.hoy.avance_meta_pct != null ? `, ${f.hoy.avance_meta_pct}% de tu meta` : ''}, e hiciste ${f.hoy.tareas_hechas} tareas.`);
+    if (ag.length) out.push(`Mañana: ${ag[0].titulo} a las ${ag[0].hora}.`);
+    if (f.alarma) out.push(`Tu alarma suena a las ${f.alarma.replace(/\.$/, '')}.`);
+    out.push('Que descanses.');
+  }
+  return out.join(' ');
 }
 const dur = s => s < 60 ? 'menos de 1 min' : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 

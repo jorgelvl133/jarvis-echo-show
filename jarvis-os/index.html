@@ -469,6 +469,9 @@ const GESTURES = {
   triumph:   { ms:2000, L:'caret', R:'caret', brows:{ L:[18, -.1], R:[18, -.1] }, hop:.4 },
   silly:     { ms:1800, L:null, R:'caret', shape:{ bigL:1.15, tilt:.1 } },
   calm:      { ms:2200, shape:{ lidL:.18, lidR:.18, bot:.1 } },
+  // waking up (the morning report): a heavy-lidded yawn, then eyes wide open
+  yawn:      { ms:1900, shape:{ lidL:.74, lidR:.7, angL:-.1, angR:-.1, ly:10, sc:1.06, tilt:-.05 }, brows:{ L:[16, -.22], R:[16, -.22] } },
+  awake:     { ms:1500, shape:{ r:.46, sc:1.12, bigL:1.08, bigR:1.08, bot:.14 }, brows:{ L:[20, -.06], R:[20, -.06] }, hop:.5 },
 };
 let gest = null, pokeN = 0;
 const POKE = ['joy', 'curious', 'love', 'flirty', 'laugh', 'wtf', 'wink', 'shocked', 'amazed', 'confused', 'dizzy', 'devious',
@@ -1049,6 +1052,8 @@ function stopRing(snoozeMin = 0){
   if (snoozeMin) addSched(it.kind, Date.now() + snoozeMin * 60000, it.label);
   if (S.hud === 'ring') closeHud();
   setMood(baseMood()); caption(null);
+  // an alarm from 7:00 on, stopped (or given up): the morning report follows
+  if (it.kind === 'alarm' && !snoozeMin && new Date(it.at).getHours() >= 7) setTimeout(() => morning('alarm'), 700);
 }
 function checkSched(){
   if (S.ringing) return;
@@ -1282,15 +1287,10 @@ function interpret(raw){
   // ---- routines
   if (/\b(buenos dias|buen dia)\b/.test(t))
     return { kind:'morning', mood:'happy', async load(){
-      const d = new Date(), p = [`Buenos días. Son las ${hm(d)} del ${d.toLocaleDateString('es', { weekday:'long', day:'numeric', month:'long' })}.`];
-      const w = S.city && await getWeather().catch(() => null);
-      if (w) p.push(weatherReply(w, false));
-      const end = new Date(); end.setHours(23, 59, 59, 999);
-      const today = S.sched.filter(x => x.kind !== 'timer' && x.at <= end.getTime()), pend = S.tasks.filter(x => !x.done);
-      if (today.length) p.push(`Hoy tienes: ${today.slice(0, 3).map(x => `${x.label}, a las ${hm(new Date(x.at))}`).join('; ')}.`);
-      if (pend.length) p.push(`Pendientes: ${pend.slice(0, 3).map(x => x.text).join(', ')}.`);
-      if (!today.length && !pend.length) p.push('No tienes nada pendiente.');
-      return { reply: p.join(' '), act(){ if (S.presence === 'bed') applyZone('desk'); openHud(w ? 'weather' : 'calendar'); } };
+      store.set('jarvis.morning', today()); // asked for it: no second report later this morning
+      const b = cloudOn() && await cloudApi('/api/brief', { kind:'morning' }, 30000).then(x => x.text).catch(() => null);
+      return { cloud: !!b, reply: `Buenos días. Son las ${hm(new Date())}. ` + (b || await localMorning()),
+               act(){ if (S.presence === 'bed') applyZone('desk'); getWeather().then(() => openHud('weather')).catch(() => {}); } };
     } };
 
   // ---- home + routes (Google Maps)
@@ -1429,11 +1429,12 @@ function interpret(raw){
     return { kind:'inbox', mood: n ? 'alert' : 'happy', act(){ openHud('inbox'); },
              reply: n ? `Tienes ${n} mensaje${n > 1 ? 's' : ''} sin leer.` : 'No tienes mensajes nuevos.' };
   }
-  if (/buenas noches|a dormir|modo noche/.test(t)) {
-    const al = S.sched.filter(x => x.kind === 'alarm').sort((a, b) => a.at - b.at)[0];
-    return { kind:'night', mood:'sleepy', act(){ applyZone('bed'); setTimeout(() => S.presence === 'bed' && nap(true, true), 9000); },
-             reply:'Buenas noches.' + (al ? ` Tu alarma suena a las ${whenText(al.at)}.` : ' No tienes alarma puesta.') + ' Que descanses.' };
-  }
+  if (/\b(buenas noches|a dormir|modo noche|apagate|duermete|que te apagues)\b/.test(t)) // the day's close, then deep sleep
+    return { kind:'night', mood:'sleepy', async load(){
+      const al = S.sched.filter(x => x.kind === 'alarm').sort((a, b) => a.at - b.at)[0];
+      const b = cloudOn() && await cloudApi('/api/brief', { kind:'night' }, 30000).then(x => x.text).catch(() => null);
+      return { cloud: !!b, reply: 'Buenas noches. ' + (b || (al ? `Tu alarma suena a las ${whenText(al.at)}.` : 'No tienes alarma puesta.') + ' Que descanses.') };
+    }, act(){ applyZone('bed'); }, after(){ setTimeout(() => S.presence === 'bed' && nap(true, true), 2500); } };
   if (/\bhora\b/.test(t))
     return { kind:'time', mood:'happy', reply:`Son las ${hm(new Date())}.` };
   if (/\b(que dia es|que fecha es|a cuantos estamos|que dia estamos)\b/.test(t))
@@ -1471,6 +1472,7 @@ async function respond(r, id){
   if (r.gesture) gesture(r.gesture);
   if (r.act) r.act();
   await speak(r.reply, r.brain || 'jarvis'); if (id !== runId) return;
+  if (r.after) { setMood(r.mood || 'happy'); r.after(); return; } // e.g. deep sleep once the goodnight is said
   if (r.followUp && followUp()) return; // conversation: listening again, no "Hey Jarvis" needed
   setMood(r.mood || 'happy'); await wait(1500); if (id !== runId) return;
   setMood(baseMood()); hideCaptionLater(2000);
@@ -1537,6 +1539,11 @@ const jarvisVoice = {
   face(seen, x, y){ // front camera: x,y in -1..1 as you see the screen; the eyes look at you
     const now = performance.now();
     if (!seen) { S.faceAt = now; S.face = false; return; }
+    if (!DAY.faceSince || now - DAY.lastSeen > 4000) DAY.faceSince = now; // a missed frame or two still counts as "still there"
+    DAY.lastSeen = now;
+    const min = new Date().getHours() * 60 + new Date().getMinutes(), staying = now - DAY.faceSince > 8000;
+    if (staying && min >= 330 && min < 720 && morningDue()) morning('face'); // you're up: the morning report
+    else if (staying && DAY.held && !deep && !busy()) { const n = DAY.held; DAY.held = null; if (Date.now() - n.heldAt < 2 * 3600e3) nudge(n, true); }
     if (napping && S.presence !== 'bed') nap(false); // at night, lying in front of it doesn't turn the screen on
     if (!S.face && now - (S.faceAt || -1e9) > 30000 && S.mood === 'idle') { // someone arrives: a happy hello
       gesture(pickOne(['joy', 'love', 'wink', 'excited', 'pleased']));
@@ -1727,8 +1734,8 @@ const SYNC = {
 const SETTINGS = ['city', 'home'];
 const byTable = t => Object.keys(SYNC).find(k => SYNC[k].table === t);
 
-async function cloudApi(path, body){
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 10000);
+async function cloudApi(path, body, ms = 10000){
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(CONFIG.BRAIN_URL + path, { method: body ? 'POST' : 'GET', signal: ctl.signal,
       headers: { Authorization: 'Bearer ' + cloudKey(), 'X-Device': 'echo', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
@@ -1846,6 +1853,7 @@ function connectCloud(){
       const ok = pcWake(m); console.log('wake-pc', ok);
       if (m.from !== 'echo') respond({ mood:'happy', gesture:'determined', reply:'Prendiendo tu PC, me lo pidieron desde ' + (String(m.from).startsWith('phone') ? 'el celular' : 'otro equipo') + '.' }, ++runId);
     }
+    else if (m.type === 'nudge' && m.to === 'echo') onNudge(m);
     else if (m.type === 'paired') { const id = ++runId; respond({ mood:'happy', gesture:'joy', reply:'Listo, vinculé tu nuevo dispositivo.' }, id); }
   };
   ws.onclose = () => { CLOUD.live = false; setTimeout(connectCloud, 5000); };
@@ -2052,6 +2060,65 @@ stage.addEventListener('pointermove', e => {
   if (swipeY - y > 40) { swipeY = null; openDock(); }
 });
 addEventListener('pointerup', () => { swipeY = null; });
+
+/* ======================= THE DAY: morning report, notices, night close ======================= */
+// Morning report, once a day: when the camera sees you up (from 5:30, about 8 s in front of it), when an alarm set for
+// 7:00 or later is stopped, or else at 7:30 Monday to Saturday (on Sunday it waits for you and talks about resting).
+// The brain writes it (weather, a line of its own, agenda, tasks, yesterday, today's goal); the Echo says hello and the time meanwhile.
+const today = () => new Date().toLocaleDateString('en-CA');
+const DAY = { faceSince: 0, lastSeen: 0, held: null, camOn: false };
+const morningDue = () => store.get('jarvis.morning') !== today();
+async function wakeFace(){ // waking up: sleepy, a yawn, two blinks, eyes wide open
+  if (napping) nap(false);
+  setMood('sleepy'); await wait(700);
+  gesture('yawn'); await wait(1900);
+  nextBlink = 0; await wait(450); nextBlink = 0; await wait(350);
+  gesture('awake'); await wait(1300);
+}
+async function localMorning(){ // without the brain: the same report, simpler
+  const p = [], w = S.city && await getWeather().catch(() => null), end = new Date().setHours(23, 59, 59, 999);
+  if (w) p.push(weatherReply(w, false));
+  if (new Date().getDay() === 0) return p.concat('Es domingo: hoy toca descansar y recargar.').join(' ');
+  p.push(pickOne(['A darle con todo.', 'Hoy es buen día para avanzar.', 'Café y a conquistar el día.']));
+  const ag = S.sched.filter(x => x.kind !== 'timer' && x.at <= end), pend = S.tasks.filter(x => !x.done);
+  if (ag.length) p.push(`Hoy tienes: ${ag.slice(0, 3).map(x => `${x.label}, a las ${hm(new Date(x.at))}`).join('; ')}.`);
+  if (pend.length) p.push(`Pendientes: ${pend.slice(0, 3).map(x => x.text).join(', ')}.`);
+  return p.join(' ');
+}
+async function morning(why){
+  if (!morningDue() || S.ringing || WAKE.awake) return;
+  store.set('jarvis.morning', today()); console.log('morning:', why);
+  const id = ++runId; stopSpeech(); toFront();
+  const brief = cloudOn() ? cloudApi('/api/brief', { kind:'morning' }, 30000).then(x => x.text).catch(() => null) : null; // written while it wakes up
+  await wakeFace(); if (id !== runId) return;
+  if (S.presence !== 'desk') applyZone('desk');
+  setMood('happy'); await speak(`Buenos días. Son las ${hm(new Date())}.`); if (id !== runId) return;
+  setMood('thinking');
+  const text = (await brief) || await localMorning(); if (id !== runId) return;
+  respond({ mood:'happy', reply: text, act(){ getWeather().then(() => !S.hud && openHud('weather')).catch(() => {}); } }, id);
+}
+setInterval(() => {
+  const d = new Date(), m = d.getHours() * 60 + d.getMinutes();
+  // from 5:30 the camera watches for you getting up, even in deep sleep (the screen stays off)
+  if (deep && m >= 330 && m < 720 && !DAY.camOn) { DAY.camOn = true; host('camera', true); }
+  if (!deep) DAY.camOn = false;
+  const noon = new Date(d).setHours(12, 0, 0, 0), alarmLater = S.sched.some(x => x.kind === 'alarm' && x.at > Date.now() && x.at < noon);
+  if (m >= 450 && m < 720 && d.getDay() !== 0 && !alarmLater && morningDue()) morning('7:30');
+}, 30000);
+
+// Notices from the brain (only when something is off: too long on YouTube, no break, a meeting soon...). Said if you've
+// been in front of the Echo in the last 15 minutes; otherwise kept up to 2 hours and said when the camera sees you.
+const busy = () => S.ringing || WAKE.awake || GOOGLE.on || ['speaking', 'thinking', 'listening'].includes(S.mood);
+function nudge(n, late){
+  if (deep || isNight()) { DAY.held = { ...n, heldAt: n.heldAt || Date.now() }; return; }
+  if (busy()) { setTimeout(() => nudge(n, late), 15000); return; }
+  DAY.held = null; chime(); toFront();
+  respond({ mood:'happy', gesture: /minutos tienes|vence/.test(n.text) ? 'determined' : 'concerned', reply: (late ? 'Por cierto: ' : '') + n.text }, ++runId);
+}
+function onNudge(n){
+  const recent = S.face || (S.faceAt && performance.now() - S.faceAt < 15 * 60000);
+  if (recent) nudge(n); else DAY.held = { ...n, heldAt: Date.now() };
+}
 
 /* ======================= PRESENCE ======================= */
 // Manual modes for now (voice «buenas noches»). shortcut: the camera works, so presence could come from it later.

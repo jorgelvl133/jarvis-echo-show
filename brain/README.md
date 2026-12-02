@@ -44,6 +44,10 @@ Todas las rutas son `/api/...` y van con `Authorization: Bearer <BRAIN_KEY>` y `
 | `POST /api/activity` / `GET /api/activity/summary` | Lo que haces en la PC (la app de PC lo envía cada minuto) |
 | `GET /api/analytics?days=7` | Panel: horas por día y tipo (trabajo, comunicación, navegación, ocio, otros), eficiencia, bloques de enfoque, racha, mejor hora, apps, proyectos con metas (setting `goals`), tareas abiertas. Categorías propias: setting `categories` `{regex: categoría}` |
 | `GET /api/insights[?fresh=1]` | 3 a 5 observaciones de Jarvis sobre tu semana (se guardan 30 min) |
+| `POST /api/brief` `{kind: morning|night, fresh}` | Informe de la mañana o cierre del día para leer en voz alta (clima, agenda, tareas, ayer/hoy, metas); se guarda 10 min |
+| `GET /api/calendar[?days=1]` · `POST {url}` | Eventos de Google Calendar desde su dirección secreta iCal (solo lectura); `{url:''}` lo desconecta |
+| `GET /api/weather` | Clima de su ciudad (Open-Meteo), ahora, hoy y mañana; se guarda 30 min |
+| `POST /api/nudges` `{dry, at}` | Los avisos que aplican ahora (dry: solo listarlos). Solos, cada 5 min con la alarma del Durable Object: uno a la vez, solo si algo va mal |
 | `POST /api/focus` `{label, start, end, planned, completed}` | Un bloque de enfoque terminado |
 | `POST /api/pc-ask` `{text}` | Que la PC lo haga con sus herramientas y responda en el Echo |
 | `POST /api/pc-power` `{action: shutdown\|restart\|sleep\|lock\|cancel}` | Energía de la PC desde cualquier lado (apagar y reiniciar esperan 30 s, cancelables) |
