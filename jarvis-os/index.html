@@ -709,7 +709,10 @@ function draw(now){
 
 let last = performance.now(), fN = 0, fT = last;
 let lastDraw = 0;
+let framesOff = false;
+function restartFrames(){ if (framesOff) { framesOff = false; last = performance.now(); requestAnimationFrame(frame); } }
 function frame(now){
+  if (deep) { framesOff = true; return; } // deep sleep: nothing on screen, no frames at all until something wakes it
   requestAnimationFrame(frame);
   // Drawing the eyes was ~60% of the Echo's CPU: calm eyes draw at 20 fps, a napping screen at 6 fps;
   // any motion (blink, glance, gesture, talking, listening) goes back to full rate.
@@ -957,17 +960,25 @@ const HELP = [['⏱ Reloj', 'pon un temporizador de diez minutos · despiértame
   ['😀 Caras', 'pon cara de enojado · muéstrame tus caras'],
   ['☁️ Cerebro', 'vincula mi celular · lo que anotes en el celular o la PC aparece aquí al instante']];
 
-// Screen naps after 5 minutes with nobody in front of the camera; a face, your voice or a touch wakes it
-let napping = false;
-function nap(on){
+// Screen naps after 5 minutes with nobody in front of the camera; a face, your voice or a touch wakes it.
+// Deep sleep (night): black screen, backlight off, no drawing, camera off. Only "Hey Jarvis", a touch or an alarm wake it.
+let napping = false, deep = false;
+function nap(on, deepSleep = false){
+  if (on && napping && deepSleep && !deep) napping = false; // a light nap turning into deep sleep
   if (on === napping) return; napping = on;
-  dimEl.style.opacity = on ? .85 : S.presence === 'empty' ? .72 : 0;
-  host('brightness', on ? .02 : S.bright);
-  if (on) { caption(null); setMood('sleepy'); } else setMood(baseMood());
+  deep = on && deepSleep;
+  dimEl.style.opacity = deep ? 1 : on ? .85 : S.presence === 'empty' ? .72 : 0;
+  host('brightness', deep ? 0 : on ? .02 : S.bright);
+  host('camera', !deep); // the camera (and its driver, ~25% CPU) sleeps too
+  if (on) { caption(null); closeHud(); setMood('sleepy'); }
+  else { setMood(baseMood()); restartFrames(); S.faceAt = performance.now(); } // woken = someone is here: the sleep timers start over
 }
+const isNight = () => { const h = new Date().getHours(); return h >= 23 || h < 6; };
 setInterval(() => {
-  if (!napping && S.visible && !S.face && S.faceAt && performance.now() - S.faceAt > 5 * 60000
-      && S.mood === baseMood() && !S.hud && !S.ringing && !S.focus.running) nap(true);
+  const away = S.faceAt ? performance.now() - S.faceAt : Infinity, calm = S.mood === baseMood() && !S.hud && !S.ringing && !S.focus.running;
+  if (!S.visible || !calm || S.face) return;
+  if (isNight() && away > 10 * 60000 && !deep) nap(true, true);        // late at night, nobody around for 10 min
+  else if (!napping && S.faceAt && away > 5 * 60000) nap(true);
 }, 20000);
 
 /* ======================= TIMERS, ALARMS, REMINDERS ======================= */
@@ -1093,6 +1104,11 @@ function interpret(raw){
     const snooze = /pospon/.test(t);
     return { kind:'stop_ring', mood:'happy', reply: snooze ? 'Te aviso otra vez en cinco minutos.' : 'Listo.', act(){ stopRing(snooze ? 5 : 0); } };
   }
+
+  // ---- "…en la PC": the PC app does it with its own tools and answers back through the Echo
+  if (/\ben (la|mi) (pc|computadora|compu|laptop|maquina)\b/.test(t)) return pcRule(low);
+  // ---- several requests in one sentence: the brain splits them and uses the Echo's tools
+  if (cloudOn() && multiIntent(t)) return agentRule(low);
 
   // ---- weather
   const cityM = t.match(/\b(?:mi ciudad es|vivo en|estoy en)\s+(.+)$/);
@@ -1397,7 +1413,7 @@ function interpret(raw){
   }
   if (/buenas noches|a dormir|modo noche/.test(t)) {
     const al = S.sched.filter(x => x.kind === 'alarm').sort((a, b) => a.at - b.at)[0];
-    return { kind:'night', mood:'sleepy', act(){ applyZone('bed'); setTimeout(() => S.presence === 'bed' && nap(true), 9000); },
+    return { kind:'night', mood:'sleepy', act(){ applyZone('bed'); setTimeout(() => S.presence === 'bed' && nap(true, true), 9000); },
              reply:'Buenas noches.' + (al ? ` Tu alarma suena a las ${whenText(al.at)}.` : ' No tienes alarma puesta.') + ' Que descanses.' };
   }
   if (/\bhora\b/.test(t))
@@ -1406,7 +1422,8 @@ function interpret(raw){
     return { kind:'date', mood:'happy', reply:`Hoy es ${new Date().toLocaleDateString('es', { weekday:'long', day:'numeric', month:'long', year:'numeric' })}.` };
   if (/chiste|broma/.test(t))
     return { kind:'joke', mood:'sarcastic', reply: pickOne(JOKES) };
-  return askRule(low); // anything else: Gemini answers (follow-up questions keep the context)
+  // anything else: the brain answers and may act with the Echo's tools (follow-up questions keep the context)
+  return cloudOn() ? agentRule(low) : askRule(low);
 }
 
 async function runCommand(text, typed = true){
@@ -1417,6 +1434,8 @@ async function runCommand(text, typed = true){
   if (id !== runId) return;
   setMood('thinking');
   const r = interpret(text); caption('…', r.brain);
+  // asked by voice and not a goodbye: after answering, keep listening a moment for a follow-up
+  r.followUp = !typed && !/^(gracias|muchas gracias|eso es todo|nada mas|nada|listo|ok|vale|chau|adios|buenas noches)\b/.test(fold(text.toLowerCase()).replace(/[^a-z ]/g, '').trim()) && r.kind !== 'night';
   if (!S.visible && !r.stayBack) toFront(); // heard from inside another app: come back to show the answer
   const [ai, extra] = await Promise.all([
     r.ask ? brainAsk(text, r.brain).catch(() => null) : null,
@@ -1434,8 +1453,19 @@ async function respond(r, id){
   if (r.gesture) gesture(r.gesture);
   if (r.act) r.act();
   await speak(r.reply, r.brain || 'jarvis'); if (id !== runId) return;
+  if (r.followUp && followUp()) return; // conversation: listening again, no "Hey Jarvis" needed
   setMood(r.mood || 'happy'); await wait(1500); if (id !== runId) return;
   setMood(baseMood()); hideCaptionLater(2000);
+}
+/** After a spoken answer, Google listens ~8 s more for a follow-up; silence just ends it. */
+function followUp(){
+  if (!useGoogle() || S.ringing || napping || WAKE.awake) return false;
+  WAKE.awake = true; GOOGLE.on = true; GOOGLE.vosk = ''; GOOGLE.follow = true;
+  setMood('listening'); caption('¿Algo más?', 'you');
+  host('listenCommand');
+  clearTimeout(WAKE.timer);
+  WAKE.timer = setTimeout(() => { WAKE.awake = false; GOOGLE.on = false; if (S.mood === 'listening') setMood(baseMood()); caption(null); }, 9000);
+  return true;
 }
 
 /* ======================= REAL VOICE (Jarvis app) =======================
@@ -1800,6 +1830,70 @@ async function cloudAsk(question){
   return j.reply ? { text: j.reply, web: !!j.web, chips: j.chips || '', cloud: true } : null;
 }
 function cloudLog(text, reply){ if (cloudOn() && reply) cloudApi('/api/log', { text, reply }).catch(() => {}); }
+
+/* ---- the Echo as the brain's hands: what Gemini may do here when a request isn't a simple command ---- */
+const nextClock = hhmm => { const [h, m] = String(hhmm).split(':').map(Number); if (!(h >= 0 && h < 24 && m >= 0 && m < 60)) return null;
+  const d = new Date(); d.setHours(h, m, 0, 0); if (d <= new Date()) d.setDate(d.getDate() + 1); return d.getTime(); };
+const ECHO_TOOLS = {
+  set_timer: { d:'Pone un temporizador.', p:{ minutes:{ type:'number' }, seconds:{ type:'number' } },
+    run: a => { const s = Math.round((+a.minutes || 0) * 60 + (+a.seconds || 0)); if (s < 1) return { ok:false, error:'duración inválida' };
+      addSched('timer', Date.now() + s * 1000, `Temporizador de ${sayDur(s)}`); return { ok:true, duracion: sayDur(s) }; } },
+  set_alarm: { d:'Pone una alarma a una hora (HH:MM, 24 h).', p:{ time:{ type:'string' } }, req:['time'],
+    run: a => { const at = nextClock(a.time); if (!at) return { ok:false, error:'hora inválida' }; addSched('alarm', at, 'Alarma'); return { ok:true, cuando: whenText(at) }; } },
+  set_reminder: { d:'Crea un recordatorio: en X minutos o a una hora (HH:MM).', p:{ text:{ type:'string' }, minutes:{ type:'number' }, time:{ type:'string' } }, req:['text'],
+    run: a => { const at = a.minutes ? Date.now() + a.minutes * 60000 : nextClock(a.time); if (!at) return { ok:false, error:'falta cuándo' };
+      addSched('reminder', at, a.text); return { ok:true, cuando: whenText(at) }; } },
+  cancel_schedule: { d:'Cancela temporizadores, alarmas o recordatorios.', p:{ kind:{ type:'string', enum:['timer', 'alarm', 'reminder', 'all'] } }, req:['kind'],
+    run: a => ({ ok:true, cancelados: removeSched(x => a.kind === 'all' || x.kind === a.kind) }) },
+  add_task: { d:'Agrega una tarea a su lista.', p:{ text:{ type:'string' } }, req:['text'], run: a => { S.tasks.push({ text:a.text, done:false }); save('tasks'); return { ok:true }; } },
+  remember: { d:'Guarda un dato sobre él para recordarlo siempre.', p:{ text:{ type:'string' } }, req:['text'], run: a => { S.facts.push({ text:a.text, at:Date.now() }); save('facts'); return { ok:true }; } },
+  set_volume: { d:'Volumen del Echo en porcentaje (0-100).', p:{ percent:{ type:'number' } }, req:['percent'], run: a => ({ ok:true, volumen: host('volume', clamp(Math.round(a.percent), 0, 100), false) }) },
+  set_brightness: { d:'Brillo de la pantalla del Echo en porcentaje (5-100).', p:{ percent:{ type:'number' } }, req:['percent'],
+    run: a => { S.bright = clamp(a.percent, 5, 100) / 100; save('bright'); host('brightness', S.bright); return { ok:true }; } },
+  media: { d:'Controla la música que suena: play, pause, next, previous.', p:{ action:{ type:'string', enum:['play', 'pause', 'next', 'previous'] } }, req:['action'],
+    run: a => { host('media', a.action); return { ok:true }; } },
+  play_music: { d:'Busca música en Spotify (vacío = sigue lo último).', p:{ query:{ type:'string' } }, run: a => { playMusic(a.query || ''); return { ok:true }; } },
+  show_face: { d:'Pone una cara/expresión en los ojos de Jarvis.', p:{ expression:{ type:'string', enum:Object.keys(GESTURES) } }, req:['expression'],
+    run: a => { gesture(a.expression); return { ok:true }; } },
+  get_weather: { d:'El clima de hoy o de mañana en su ciudad.', p:{ tomorrow:{ type:'boolean' } },
+    run: async a => { const w = await getWeather(); return w ? { ok:true, resumen: weatherReply(w, !!a.tomorrow) } : { ok:false, error:'sin ciudad' }; } },
+  get_route: { d:'Distancia y tiempo en auto (sin tráfico) a un lugar, desde su casa o desde otro lugar.', p:{ to:{ type:'string' }, from:{ type:'string' } }, req:['to'],
+    run: async a => { const to = await findPlace(a.to), from = a.from ? await findPlace(a.from) : S.home; if (!to) return { ok:false, error:'no encontré el destino' };
+      const d = from && await drive(from, to); return d ? { ok:true, destino:to.name, km:+d.km.toFixed(1), minutos:d.min } : { ok:false, error:'sin ruta' }; } },
+  open_echo_app: { d:'Abre una app en el Echo (WhatsApp, Spotify, YouTube...).', p:{ name:{ type:'string' } }, req:['name'],
+    run: a => { const x = findApp(a.name); if (!x) return { ok:false, error:'no está instalada' }; launchApp(x.pkg); return { ok:true, abierta:x.label }; } },
+  ask_pc: { d:'Le pide algo a su PC (abrir programas o archivos, buscar planos, mirar la pantalla de la PC...). La PC responde en voz por el Echo.',
+    p:{ request:{ type:'string' } }, req:['request'], run: async a => cloudApi('/api/pc-ask', { text: a.request }) },
+};
+const ECHO_DECL = Object.entries(ECHO_TOOLS).map(([name, t]) => ({ name, description: t.d, parameters: { type:'object', properties: t.p, ...(t.req ? { required: t.req } : {}) } }));
+async function echoAgent(text){
+  if (!cloudOn()) return null;
+  let r = await cloudApi('/api/agent', { text, tools: ECHO_DECL });
+  for (let i = 0; r.calls && i < 8; i++) {
+    const results = [];
+    for (const c of r.calls) {
+      console.log('agent tool', c.name, JSON.stringify(c.args));
+      let out; try { out = await ECHO_TOOLS[c.name].run(c.args || {}); } catch (e) { out = { ok:false, error: e.message }; }
+      results.push({ name: c.name, response: out && typeof out === 'object' ? out : { result: out } });
+    }
+    r = await cloudApi('/api/agent', { session: r.session, results });
+  }
+  return r.reply ? { text: r.reply, cloud: true } : null;
+}
+const pcRule = text => ({ kind:'pc', mood:'happy', stayBack:true, async load(){
+  if (!cloudOn()) return { mood:'sarcastic', reply:'Todavía no tengo configurado el cerebro.' };
+  try { const r = await cloudApi('/api/pc-ask', { text });
+    return r.pcOnline ? { reply:'Listo, se lo pedí a tu PC.', gesture:'determined' } : { mood:'sarcastic', reply:'Tu PC no está conectada ahora mismo.' };
+  } catch { return { mood:'sarcastic', reply:'No pude hablar con el cerebro.' }; }
+} });
+const agentRule = text => ({ kind:'agent', mood:'happy', async load(){
+  const a = await echoAgent(text).catch(e => { console.warn('agent:', e.message); return null; });
+  return a ? { reply: a.text, cloud: true } : askRule(text).load();
+} });
+// several requests in one sentence ("pon una alarma a las 7 y dime el clima"): the brain handles them all
+const INTENTS = [/alarma|despiert/, /temporizador|timer/, /recuerdame|recordatorio/, /clima|llover|temperatura/, /musica|cancion|spotify/, /volumen/, /brillo/,
+                 /tarea|anota|agrega/, /demoro|ruta|como llego/, /cara de/];
+const multiIntent = t => / y /.test(t) && INTENTS.filter(re => re.test(t)).length >= 2;
 
 async function cloudStart(){
   if (!cloudOn()) return console.log('brain: not configured');
@@ -2185,6 +2279,9 @@ $('#conn').innerHTML = [
   .forEach(([s, r, g]) => console.assert(gestureFor(s, r) === g, 'gestureFor', s, '->', gestureFor(s, r)));
   console.assert(interpret('muéstrame tus caras').kind === 'faces', 'faces');
   ['vincula mi celular', 'conecta mi computadora', 'vincular mi teléfono'].forEach(s => console.assert(interpret(s).kind === 'pair', 'pair', s, '->', interpret(s).kind));
+  ['abre autocad en la pc', 'busca mi último plano en la computadora', 'pon música en mi laptop'].forEach(s => console.assert(interpret(s).kind === 'pc', 'pc', s, '->', interpret(s).kind));
+  console.assert(multiIntent('pon una alarma a las siete y dime el clima de manana') && !multiIntent('pon una alarma a las siete y media'), 'multiIntent');
+  console.assert(ECHO_DECL.length === Object.keys(ECHO_TOOLS).length && ECHO_DECL.every(d => d.name && d.description && d.parameters.type === 'object'), 'echo tools');
   [['cuanto es veinticinco por cuatro', 100], ['cuanto es dos mil trescientos mas cien', 2400], ['raiz cuadrada de ochenta y uno', 9],
    ['el quince por ciento de doscientos', 30], ['cuanto es diez entre cuatro', 2.5], ['cuanto es tres al cuadrado', 9], ['cuanto es 7 x 8', 56],
    ['cuanto es tres coma cinco por dos', 7], ['cuanto es ciento veinte menos veinte', 100], ['cuanto es mil quinientos dividido entre tres', 500],

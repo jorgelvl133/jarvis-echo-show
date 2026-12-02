@@ -150,6 +150,12 @@ function connect() {
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === 'say' && m.from !== DEVICE && ['pc', 'all', DEVICE].includes(m.to)) { send('say', m.text); new Notification({ title: 'Jarvis', body: m.text }).show(); }
+    else if (m.type === 'pc-ask' && m.from !== DEVICE) { // "Jarvis, abre AutoCAD en la PC" said to the Echo
+      const to = String(m.from || '').startsWith('echo') ? 'echo' : m.from;
+      send('tool', { label: 'Pedido desde el ' + (to === 'echo' ? 'Echo' : 'celular'), args: { name: m.text } });
+      ask({ text: m.text }).then(r => api('/api/say', { text: r.reply, to }))
+        .catch(e => api('/api/say', { text: 'Tu PC no pudo hacerlo: ' + e.message, to }).catch(() => {}));
+    }
     else if (m.type === 'messages' && m.from !== DEVICE) send('history-changed');
   };
   ws.onclose = () => { live = false; send('state', state()); wsTimer = setTimeout(connect, 5000); };

@@ -142,6 +142,7 @@ export class Brain extends DurableObject {
         case '/api/log': return json(this.log(body, device));
         case '/api/messages': return json({ messages: this.recent(Math.min(200, Number(url.searchParams.get('limit') || 50))) });
         case '/api/say': return json(this.say(body, device));
+        case '/api/pc-ask': return json(this.pcAsk(body, device));
         case '/api/pair/new': return json(this.pairNew());
         case '/api/pair/claim': return json(...this.pairClaim(body));
         case '/api/stats': return json(this.stats());
@@ -239,6 +240,15 @@ export class Brain extends DurableObject {
     if (!text) throw Object.assign(new Error('text required'), { status: 400 });
     this.broadcast({ type: 'say', text, to: String(body.to || 'echo'), from: device });
     return { ok: true, devices: this.ctx.getWebSockets().length };
+  }
+
+  /** "Jarvis, abre AutoCAD en la PC" said to the Echo: the PC app runs it with its tools and answers back with /api/say. */
+  pcAsk(body, device) {
+    const text = String(body.text || '').trim().slice(0, 2000);
+    if (!text) throw Object.assign(new Error('text required'), { status: 400 });
+    const pcs = this.ctx.getWebSockets().filter(ws => this.ctx.getTags(ws).some(t => t.startsWith('pc-')));
+    for (const ws of pcs) { try { ws.send(JSON.stringify({ type: 'pc-ask', text, from: device })); } catch { /* gone */ } }
+    return { ok: true, pcOnline: pcs.length > 0 };
   }
 
   /* ---------------- conversation ---------------- */

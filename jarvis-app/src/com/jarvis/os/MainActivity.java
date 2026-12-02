@@ -227,6 +227,7 @@ public class MainActivity extends Activity {
     /* ---------------- camera: the eyes look at whoever is in front ---------------- */
 
     private FaceWatch faces;
+    private boolean camOff; // deep sleep asked for the camera off
 
     private void startFaces() {
         if (faces == null) faces = new FaceWatch(this, new FaceWatch.Sink() {
@@ -234,7 +235,7 @@ public class MainActivity extends Activity {
                 js("jarvisVoice.face(" + seen + "," + x + "," + y + ")");
             }
         });
-        if (!isPausedState) faces.start();
+        if (!isPausedState && !camOff) faces.start();
     }
 
     /* ---------------- voice out: Android TTS ---------------- */
@@ -372,6 +373,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void voskOn(boolean on) { if (speech != null) speech.voskOn = on; }
 
+        /** The page puts the camera to sleep at night (deep sleep) and wakes it again. */
+        @JavascriptInterface
+        public void camera(final boolean on) {
+            runOnUiThread(new Runnable() { public void run() {
+                camOff = !on;
+                if (faces != null) { if (on && !isPausedState) faces.start(); else faces.stop(); }
+            } });
+        }
+
         /** Debug: best "Hey Jarvis" score over a 16 kHz mono 16-bit WAV file (tunes the threshold without talking to it). */
         @JavascriptInterface
         public float testWake(String path) {
@@ -494,7 +504,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume(); isPausedState = false; resumeMic(); js("jarvisVoice.visible(true)"); hideBars.run();
-        if (faces != null) faces.start();
+        if (faces != null && !camOff) faces.start();
     }
 
     // Another app came to the front: keep the page running and the mic on (MicService allows it),

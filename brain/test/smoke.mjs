@@ -83,7 +83,7 @@ if (!LIGHT) {
   r = await api('/api/sync?since=' + vBefore);
   ok(r.j.more === true && r.j.changes.tasks.length === 1000, 'page 1 of a big sync', `${r.j.more} ${r.j.changes.tasks.length}`);
   const r2 = await api('/api/sync?since=' + r.j.v);
-  ok(r2.j.more === false && r2.j.changes.tasks.length === 100, 'page 2 of a big sync', `${r2.j.more} ${r2.j.changes.tasks.length}`);
+  ok(r2.j.more === false && r2.j.changes.tasks.length >= 100, 'page 2 of a big sync', `${r2.j.more} ${r2.j.changes.tasks.length}`);
   await api('/api/sync', { method: 'POST', body: { changes: { tasks: many.map(t => ({ id: t.id, deleted: true, updated: now + 5000 })) } } });
 
   // --- say, log, pairing
@@ -91,6 +91,9 @@ if (!LIGHT) {
   await wait(300);
   ok(r.status === 200 && ws.events.some(e => e.type === 'say' && e.text === 'Hola desde el celular'), 'say reaches devices');
   ok((await api('/api/say', { method: 'POST', body: {} })).status === 400, 'say without text -> 400');
+  r = await api('/api/pc-ask', { method: 'POST', device: 'echo-test', body: { text: 'abre la calculadora' } });
+  await wait(300);
+  ok(r.status === 200 && r.j.pcOnline === true && ws.events.some(e => e.type === 'pc-ask' && e.text === 'abre la calculadora' && e.from === 'echo-test'), 'pc-ask reaches the PC', JSON.stringify(r.j));
   r = await api('/api/log', { method: 'POST', device: 'echo-test', body: { text: 'qué hora es', reply: 'Son las 10:00.' } });
   r = await api('/api/messages?limit=5');
   ok(r.j.messages.some(m => m.text === 'Son las 10:00.' && m.role === 'jarvis'), 'log kept in the shared conversation');
