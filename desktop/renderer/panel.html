@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:">
+<title>Jarvis</title>
+<style>
+:root{--text:#f3f4f7;--muted:rgba(243,244,247,.55);--line:rgba(255,255,255,.12);--accent:#5ee7ff;--warn:#ff6b35;--ok:#3ddc84;
+  --sheen:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.03) 40%,rgba(255,255,255,.015) 70%,rgba(255,255,255,.05));--rim:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -1px 0 rgba(255,255,255,.05)}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;color:var(--text);font:14px/1.45 "Segoe UI Variable","Segoe UI",Inter,system-ui,sans-serif;background:rgba(10,11,15,.55);overflow:hidden;user-select:none}
+button,textarea,input{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer}
+.app{height:100%;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:radial-gradient(90% 50% at 85% 110%,rgba(94,231,255,.12),transparent 70%),radial-gradient(60% 40% at 0% -10%,rgba(255,255,255,.06),transparent 70%)}
+header{display:flex;align-items:center;gap:10px;padding:10px 10px 10px 14px;-webkit-app-region:drag}
+header canvas{width:46px;height:30px}
+header b{font-size:15px;font-weight:650}
+header small{display:block;color:var(--muted);font-size:11.5px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--warn);margin-right:5px;vertical-align:1px}.dot.on{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+.sp{flex:1}
+.ib{-webkit-app-region:no-drag;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--muted);transition:background .2s,color .2s}
+.ib:hover{background:rgba(255,255,255,.08);color:var(--text)}.ib.on{color:var(--accent)}
+.ib svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#log{flex:1;overflow-y:auto;padding:6px 14px 10px;display:flex;flex-direction:column;gap:8px;user-select:text}
+#log::-webkit-scrollbar{width:6px}#log::-webkit-scrollbar-thumb{background:rgba(255,255,255,.15);border-radius:3px}
+.m{max-width:88%;padding:9px 12px;border-radius:16px;white-space:normal;word-wrap:break-word}
+.m.user{align-self:flex-end;background:linear-gradient(180deg,rgba(94,231,255,.24),rgba(94,231,255,.13));border:1px solid rgba(94,231,255,.28)}
+.m.jarvis{align-self:flex-start;background:var(--sheen),rgba(255,255,255,.05);border:1px solid var(--line);box-shadow:var(--rim)}
+.m small{display:block;color:var(--muted);font-size:11px;margin-top:3px}
+.m code{background:rgba(0,0,0,.35);padding:1px 5px;border-radius:5px;font:12.5px Consolas,monospace}
+.m ul{margin:4px 0 0 18px}
+.tool{align-self:flex-start;font-size:12px;color:var(--muted);padding:4px 10px;border-radius:12px;border:1px dashed var(--line)}
+.wait{opacity:.65;font-style:italic}
+.chips{display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 8px}
+.chip{font-size:12px;padding:5px 10px;border-radius:14px;background:var(--sheen),rgba(255,255,255,.04);border:1px solid var(--line);color:var(--muted)}
+.chip:hover{color:var(--text)}
+footer{display:flex;align-items:flex-end;gap:8px;padding:10px 12px 12px;border-top:1px solid rgba(255,255,255,.06)}
+textarea{flex:1;resize:none;max-height:120px;min-height:40px;padding:10px 13px;border-radius:18px;background:rgba(0,0,0,.35);border:1px solid var(--line);outline:none;user-select:text}
+textarea:focus{border-color:rgba(94,231,255,.5)}
+.send{height:40px;padding:0 16px;border-radius:20px;background:linear-gradient(180deg,#fff,#dfe3ec);color:#111;font-weight:600}
+#mic{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;background:var(--sheen),rgba(255,255,255,.05);border:1px solid var(--line)}
+#mic.rec{background:var(--warn);color:#111;border-color:var(--warn);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 6px rgba(255,107,53,.25)}}
+#mic svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+#pair{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:30px;text-align:center}
+#pair p{color:var(--muted);max-width:320px}
+#code{width:220px;text-align:center;font-size:28px;letter-spacing:10px;padding:10px;border-radius:16px;background:rgba(0,0,0,.35);border:1px solid var(--line);outline:none}
+[hidden]{display:none!important}
+</style></head>
+<body><div class="app">
+<header>
+  <canvas id="mini" width="92" height="60"></canvas>
+  <div><b>Jarvis</b><small><span class="dot" id="dot"></span><span id="status">Conectando…</span></small></div>
+  <div class="sp"></div>
+  <button class="ib" id="eyeBtn" title="Enviar mi pantalla con el próximo mensaje"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+  <button class="ib" id="voiceBtn" title="Leer respuestas en voz alta"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg></button>
+  <button class="ib" id="hideBtn" title="Ocultar (Ctrl+Shift+Espacio)"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+</header>
+<section id="pair" hidden>
+  <b style="font-size:20px">Vincular esta PC</b>
+  <p>Dile al Echo «Hey Jarvis, vincula mi computadora» (o toca «Vincular» en la web de Jarvis) y escribe el código de 6 dígitos.</p>
+  <input id="code" maxlength="6" inputmode="numeric" placeholder="••••••">
+  <button class="send" id="pairBtn">Vincular</button>
+</section>
+<div id="main" style="display:contents">
+  <div id="log"></div>
+  <div class="chips" id="chips"></div>
+  <footer>
+    <button id="mic" title="Hablar (Ctrl+Shift+J)"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+    <textarea id="msg" rows="1" placeholder="Pídele algo a Jarvis…"></textarea>
+    <button class="send" id="send">Enviar</button>
+  </footer>
+</div>
+</div>
+<script src="eyes.js"></script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const mini = Eyes($('#mini'), { frame: false });
+let withScreen = false, speakAll = localStorage.speakAll === '1', st = {};
+const SUGGEST = ['¿Qué hice hoy?', 'Mira mi pantalla y dime qué ves', 'Busca mi último plano de AutoCAD', '¿Cuánto llevo en este proyecto?', 'Pon música', 'Recuérdame en 30 minutos tomar agua'];
+$('#chips').innerHTML = SUGGEST.map(s => `<button class="chip">${esc(s)}</button>`).join('');
+$('#chips').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; if (/pantalla/.test(b.textContent)) withScreen = true; send(b.textContent); };
+
+/* simple formatting for replies: **bold**, `code`, "- " lists, line breaks */
+function fmt(t) {
+  const lines = esc(t).split(/\n/); let html = '', list = false;
+  for (const l of lines) {
+    const li = l.match(/^\s*[-•*]\s+(.*)/);
+    if (li) { if (!list) { html += '<ul>'; list = true; } html += `<li>${li[1]}</li>`; continue; }
+    if (list) { html += '</ul>'; list = false; }
+    html += (html && !html.endsWith('</ul>') ? '<br>' : '') + l;
+  }
+  if (list) html += '</ul>';
+  return html.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+const where = d => !d ? '' : d.startsWith('echo') ? 'Echo' : d.startsWith('phone') ? 'Celular' : d.startsWith('pc') ? 'PC' : d;
+const hm = t => new Date(t).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
+function add(cls, html){ const d = document.createElement('div'); d.className = cls; d.innerHTML = html; $('#log').appendChild(d); $('#log').scrollTop = 1e9; return d; }
+
+async function loadHistory() {
+  try { const { messages } = await jarvis.history();
+    $('#log').innerHTML = messages.map(m => `<div class="m ${m.role === 'jarvis' ? 'jarvis' : 'user'}">${fmt(m.text)}<small>${esc(where(m.device))} · ${hm(m.at)}</small></div>`).join('');
+    $('#log').scrollTop = 1e9;
+  } catch (e) { add('tool', esc(e.message)); }
+}
+
+async function send(text, audio) {
+  text = (text || '').trim(); if (!text && !audio) return;
+  $('#msg').value = ''; autosize();
+  add('m user', audio ? '🎤 <i>mensaje de voz</i>' : fmt(text) + (withScreen ? '<small>👁 con tu pantalla</small>' : ''));
+  const wait = add('m jarvis wait', 'Pensando…'); mini.mood('thinking');
+  const ws = withScreen; withScreen = false; $('#eyeBtn').classList.remove('on');
+  try {
+    const r = await jarvis.ask({ text, audio, withScreen: ws });
+    wait.classList.remove('wait'); wait.innerHTML = fmt(r.reply || '(sin respuesta)'); mini.mood('happy'); setTimeout(() => mini.mood('idle'), 1500);
+    if (speakAll || audio) speak(r.reply);
+  } catch (e) { wait.classList.remove('wait'); wait.textContent = 'No pude: ' + e.message.replace(/^Error invoking remote method 'ask': (Error: )?/, ''); mini.mood('confused'); setTimeout(() => mini.mood('idle'), 2000); }
+}
+jarvis.on('tool', t => add('tool', '⚙️ ' + esc(t.label) + (t.args && (t.args.name || t.args.query || t.args.url || t.args.label) ? ': ' + esc(t.args.name || t.args.query || t.args.url || t.args.label) : '')));
+jarvis.on('mood', m => mini.mood(m));
+jarvis.on('say', t => { add('m jarvis', fmt(t) + '<small>📢 enviado desde otro equipo</small>'); speak(t); });
+jarvis.on('history-changed', loadHistory);
+jarvis.on('focus-input', () => $('#msg').focus());
+jarvis.on('voice-start', () => { if (!rec) startRec(); });
+jarvis.on('state', s => applyState(s));
+
+function autosize(){ const t = $('#msg'); t.style.height = 'auto'; t.style.height = Math.min(120, t.scrollHeight) + 'px'; }
+$('#msg').addEventListener('input', autosize);
+$('#msg').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send($('#msg').value); } if (e.key === 'Escape') jarvis.hidePanel(); });
+$('#send').onclick = () => send($('#msg').value);
+$('#hideBtn').onclick = () => jarvis.hidePanel();
+$('#eyeBtn').onclick = () => { withScreen = !withScreen; $('#eyeBtn').classList.toggle('on', withScreen); $('#msg').focus(); };
+$('#voiceBtn').onclick = () => { speakAll = !speakAll; localStorage.speakAll = speakAll ? '1' : '0'; $('#voiceBtn').classList.toggle('on', speakAll); };
+$('#voiceBtn').classList.toggle('on', speakAll);
+
+/* ---------- voice: record until you stop talking (or 25 s), send as WAV; Gemini understands the audio ---------- */
+let rec = null;
+async function startRec() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    const ac = new AudioContext({ sampleRate: 16000 }), src = ac.createMediaStreamSource(stream), proc = ac.createScriptProcessor(4096, 1, 1);
+    const chunks = []; let spoke = false, quiet = 0; const t0 = performance.now();
+    rec = { stream, ac, chunks };
+    $('#mic').classList.add('rec'); mini.mood('listening'); jarvis.mood('listening');
+    proc.onaudioprocess = e => {
+      const d = e.inputBuffer.getChannelData(0); chunks.push(new Float32Array(d));
+      let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i]; const rms = Math.sqrt(s / d.length);
+      if (rms > .02) { spoke = true; quiet = 0; } else if (spoke) quiet += d.length / 16000;
+      if ((spoke && quiet > 1.4) || performance.now() - t0 > 25000) stopRec(true);
+    };
+    src.connect(proc); proc.connect(ac.destination);
+  } catch (e) { add('tool', 'Micrófono: ' + esc(e.message)); rec = null; }
+}
+function stopRec(sendIt) {
+  if (!rec) return; const { stream, ac, chunks } = rec; rec = null;
+  stream.getTracks().forEach(t => t.stop()); ac.close();
+  $('#mic').classList.remove('rec'); mini.mood('idle'); jarvis.mood('idle');
+  if (!sendIt) return;
+  const n = chunks.reduce((a, c) => a + c.length, 0); if (n < 16000 * .6) return; // under 0.6 s: nothing said
+  const pcm = new Int16Array(n); let o = 0; for (const c of chunks) for (let i = 0; i < c.length; i++) pcm[o++] = Math.max(-1, Math.min(1, c[i])) * 32767;
+  const buf = new ArrayBuffer(44 + pcm.byteLength), v = new DataView(buf), w = (p, s) => [...s].forEach((ch, i) => v.setUint8(p + i, ch.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, pcm.byteLength, true);
+  new Uint8Array(buf, 44).set(new Uint8Array(pcm.buffer));
+  let bin = ''; const bytes = new Uint8Array(buf); for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+  send('', btoa(bin));
+}
+$('#mic').onclick = () => rec ? stopRec(true) : startRec();
+
+/* ---------- speaking: the best Spanish voice Windows has (Latin American first) ---------- */
+function speak(t) {
+  if (!t || !('speechSynthesis' in window)) return;
+  const vs = speechSynthesis.getVoices(), pick = vs.find(v => /es-(MX|US|419|PE|CO|AR)/i.test(v.lang)) || vs.find(v => /^es/i.test(v.lang));
+  const u = new SpeechSynthesisUtterance(t.replace(/[*`#]/g, '')); u.lang = pick ? pick.lang : 'es-ES'; if (pick) u.voice = pick; u.rate = 1.05;
+  u.onstart = () => { mini.mood('speaking'); jarvis.mood('speaking'); }; u.onend = () => { mini.mood('idle'); jarvis.mood('idle'); };
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+
+/* ---------- pairing / state ---------- */
+function applyState(s) {
+  st = s; $('#pair').hidden = s.paired; $('#main').style.display = s.paired ? 'contents' : 'none';
+  $('#dot').classList.toggle('on', !!s.live);
+  $('#status').textContent = !s.paired ? 'Sin vincular' : (s.live ? 'En vivo' : 'Conectando…') + (s.paused ? ' · actividad en pausa' : ' · registrando actividad');
+}
+$('#pairBtn').onclick = async () => { const c = $('#code').value.replace(/\D/g, ''); if (c.length !== 6) return; try { await jarvis.pair(c); loadHistory(); } catch (e) { alert(e.message); } };
+$('#code').addEventListener('keydown', e => { if (e.key === 'Enter') $('#pairBtn').click(); });
+jarvis.state().then(s => { applyState(s); if (s.paired) loadHistory(); });
+</script>
+</body></html>

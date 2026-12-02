@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-select:none}canvas{width:100%;height:100%;cursor:pointer;display:block}</style>
+</head><body>
+<canvas id="c" width="264" height="264"></canvas>
+<script src="eyes.js"></script>
+<script>
+// The floating face: click = chat, drag = move, right-click = menu. The eyes follow your mouse anywhere on screen.
+const face = Eyes(document.getElementById('c'));
+jarvis.on('mood', m => face.mood(m));
+setInterval(async () => { const p = await jarvis.cursor(); const d = Math.hypot(p.x, p.y) || 1, k = Math.min(1, d / 500); face.look(p.x / d * k, p.y / d * k * .8); }, 100);
+let down = null, moved = 0;
+addEventListener('pointerdown', e => { if (e.button !== 0) return; down = { x: e.screenX, y: e.screenY }; moved = 0; e.target.setPointerCapture(e.pointerId); });
+addEventListener('pointermove', e => { if (!down) return; const dx = e.screenX - down.x, dy = e.screenY - down.y; if (Math.abs(dx) + Math.abs(dy) < 1) return; moved += Math.abs(dx) + Math.abs(dy); down = { x: e.screenX, y: e.screenY }; jarvis.bubbleMove(dx, dy); });
+addEventListener('pointerup', () => { if (!down) return; down = null; if (moved < 5) jarvis.bubbleClick(); else jarvis.bubbleMoved(); });
+addEventListener('contextmenu', e => { e.preventDefault(); jarvis.bubbleMenu(); });
+</script>
+</body></html>
