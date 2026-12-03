@@ -76,11 +76,14 @@ final class Fx {
         int tail = rate * 45 / 100, n = in.length + tail; // room tail + an unhurried pause between sentences
         float[] x = new float[n];
         for (int i = 0; i < in.length; i++) x[i] = in[i] / 32768f;
-        // 1) tone: no rumble under 90 Hz, chest warmth around 180 Hz, a gentle clarity lift, the bright top rolled off
-        biquad(x, highPass(90, rate));
-        biquad(x, peak(180, 0.9, 3, rate));
-        biquad(x, peak(2800, 1.0, 2.5, rate));
-        biquad(x, lowPass(7500, rate));
+        // 1) tone (frequencies before the player's slow-down): no rumble, chest warmth, the nasal honk (~1.1 kHz) and
+        //    boxiness (~2.2 kHz) carved out, only a touch of clarity, the bright top rolled off
+        biquad(x, highPass(85, rate));
+        biquad(x, peak(190, 0.8, 4, rate));
+        biquad(x, peak(1100, 1.4, -5, rate));
+        biquad(x, peak(2200, 2.0, -2, rate));
+        biquad(x, peak(3400, 1.2, 1.5, rate));
+        biquad(x, lowPass(8000, rate));
         // 2) digital sheen: a copy 16-20 ms late whose delay drifts slowly (light chorus)
         float[] y = new float[n];
         for (int i = 0; i < n; i++) {

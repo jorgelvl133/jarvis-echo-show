@@ -342,8 +342,11 @@ public class MainActivity extends Activity {
     // older and calmer than the engine's voice: deeper (esd ~146 Hz -> ~117 Hz) and slower; voiceTune() changes both
     private void applyStyle() {
         boolean j = styled(); android.content.SharedPreferences p = getSharedPreferences("voice", 0);
-        tts.setPitch(j ? p.getFloat("pitch", 0.8f) : 1f); tts.setSpeechRate(j ? p.getFloat("rate", 0.86f) : 1f);
+        // the player slows the sound by body(), so the engine renders that much higher and faster to land on pitch/rate
+        tts.setPitch(j ? p.getFloat("pitch", 0.8f) / body() : 1f); tts.setSpeechRate(j ? p.getFloat("rate", 0.86f) / body() : 1f);
     }
+    /** Playback speed of the styled voice: below 1 every resonance drops too (a bigger chest, less nasal), not just the pitch. */
+    private float body() { return styled() ? getSharedPreferences("voice", 0).getFloat("body", 0.88f) : 1f; }
     private File sayFile(int gen, int idx) { return new File(getCacheDir(), "say-" + gen + "-" + idx + ".wav"); }
 
     /** id = fx:gen:index:last(1|0) */
@@ -357,7 +360,7 @@ public class MainActivity extends Activity {
         try {
             File f = new File(getExternalFilesDir(null), "voz-" + name.replaceAll("[^\\w-]", "_") + ".wav");
             Fx.Wav w = Fx.read(f);
-            Fx.write(new File(f.getPath().replace(".wav", "-jarvis.wav")), Fx.process(w.pcm, w.rate), w.rate);
+            Fx.write(new File(f.getPath().replace(".wav", "-jarvis.wav")), Fx.process(w.pcm, w.rate), Math.round(w.rate * body()));
         } catch (Exception e) { android.util.Log.w("jarvis", "voice sample: " + e); }
     }
 
@@ -370,7 +373,7 @@ public class MainActivity extends Activity {
                     try { it = playQ.take(); } catch (InterruptedException e) { return; }
                     int gen = (Integer) it[0]; boolean first = (Integer) it[1] == 0, last = (Boolean) it[2]; File f = (File) it[3];
                     try {
-                        if (gen == sayGen) { Fx.Wav w = Fx.read(f); play(Fx.process(w.pcm, w.rate), w.rate, gen, first); }
+                        if (gen == sayGen) { Fx.Wav w = Fx.read(f); play(Fx.process(w.pcm, w.rate), Math.round(w.rate * body()), gen, first); }
                     } catch (Exception e) { android.util.Log.w("jarvis", "voice fx: " + e); }
                     f.delete();
                     if (last && gen == sayGen) spoken();
@@ -476,7 +479,7 @@ public class MainActivity extends Activity {
             try {
                 o.put("engine", ttsEngine);
                 o.put("style", styled() ? "jarvis" : "normal");
-                o.put("pitch", getSharedPreferences("voice", 0).getFloat("pitch", 0.8f)).put("rate", getSharedPreferences("voice", 0).getFloat("rate", 0.86f));
+                o.put("pitch", getSharedPreferences("voice", 0).getFloat("pitch", 0.8f)).put("rate", getSharedPreferences("voice", 0).getFloat("rate", 0.86f)).put("body", body());
                 JSONArray es = new JSONArray(), engines = new JSONArray();
                 for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0))
                     engines.put(r.serviceInfo.packageName);
