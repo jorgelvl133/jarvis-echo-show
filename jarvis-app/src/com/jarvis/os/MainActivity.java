@@ -10,7 +10,10 @@ import android.graphics.drawable.Drawable;
 import android.location.Criteria;
 import android.location.Location;
 import android.location.LocationManager;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.view.KeyEvent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -309,15 +312,97 @@ public class MainActivity extends Activity {
                     String name = getSharedPreferences("voice", 0).getString("voice", GOOGLE_TTS.equals(ttsEngine) ? "es-us-x-esd-local" : null);
                     android.speech.tts.Voice v = findVoice(name);
                     if (v != null) tts.setVoice(v);
+                    applyStyle();
                 }
                 js("jarvisVoice.tts(" + ttsReady + ")");
             }
         }, engine);
+        startPlayer();
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            public void onStart(String id) { if (id.endsWith(":0")) js("jarvisVoice.started()"); }
-            public void onDone(String id) { if (id.startsWith("last")) spoken(); }
-            public void onError(String id) { spoken(); }
+            public void onStart(String id) { if (!id.startsWith("fx:") && !id.startsWith("sample:") && id.endsWith(":0")) js("jarvisVoice.started()"); }
+            public void onDone(String id) {
+                if (id.startsWith("fx:")) queued(id);
+                else if (id.startsWith("sample:")) styleSample(id.substring(7));
+                else if (id.startsWith("last")) spoken();
+            }
+            public void onError(String id) {
+                if (id.startsWith("fx:")) queued(id); // the player skips the missing file but still ends the speech in order
+                else if (!id.startsWith("sample:")) spoken();
+            }
         });
+    }
+
+    /* JARVIS style: calmer, a bit deeper, and each sentence gets the Fx sound before it plays */
+    private volatile int sayGen;
+    private final java.util.concurrent.LinkedBlockingQueue<Object[]> playQ = new java.util.concurrent.LinkedBlockingQueue<Object[]>();
+    private volatile AudioTrack playing;
+    private Thread player;
+
+    private boolean styled() { return !"normal".equals(getSharedPreferences("voice", 0).getString("style", "jarvis")); }
+    private void applyStyle() { boolean j = styled(); tts.setPitch(j ? 0.9f : 1f); tts.setSpeechRate(j ? 0.93f : 1f); }
+    private File sayFile(int gen, int idx) { return new File(getCacheDir(), "say-" + gen + "-" + idx + ".wav"); }
+
+    /** id = fx:gen:index:last(1|0) */
+    private void queued(String id) {
+        String[] p = id.split(":");
+        int gen = Integer.parseInt(p[1]), idx = Integer.parseInt(p[2]);
+        playQ.add(new Object[] { gen, idx, "1".equals(p[3]), sayFile(gen, idx) });
+    }
+
+    private void styleSample(String name) {
+        try {
+            File f = new File(getExternalFilesDir(null), "voz-" + name.replaceAll("[^\\w-]", "_") + ".wav");
+            Fx.Wav w = Fx.read(f);
+            Fx.write(new File(f.getPath().replace(".wav", "-jarvis.wav")), Fx.process(w.pcm, w.rate), w.rate);
+        } catch (Exception e) { android.util.Log.w("jarvis", "voice sample: " + e); }
+    }
+
+    private void startPlayer() {
+        if (player != null) return;
+        player = new Thread(new Runnable() {
+            public void run() {
+                while (true) {
+                    Object[] it;
+                    try { it = playQ.take(); } catch (InterruptedException e) { return; }
+                    int gen = (Integer) it[0]; boolean first = (Integer) it[1] == 0, last = (Boolean) it[2]; File f = (File) it[3];
+                    try {
+                        if (gen == sayGen) { Fx.Wav w = Fx.read(f); play(Fx.process(w.pcm, w.rate), w.rate, gen, first); }
+                    } catch (Exception e) { android.util.Log.w("jarvis", "voice fx: " + e); }
+                    f.delete();
+                    if (last && gen == sayGen) spoken();
+                }
+            }
+        }, "voice-fx");
+        player.setDaemon(true);
+        player.start();
+    }
+
+    private void play(short[] pcm, int rate, int gen, boolean first) {
+        AudioTrack t = new AudioTrack(
+            new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+            new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+            pcm.length * 2, AudioTrack.MODE_STATIC, AudioManager.AUDIO_SESSION_ID_GENERATE);
+        try {
+            t.write(pcm, 0, pcm.length);
+            if (gen != sayGen) return;
+            playing = t;
+            t.play();
+            if (first) js("jarvisVoice.started()");
+            long until = SystemClock.uptimeMillis() + pcm.length * 1000L / rate + 2000;
+            while (gen == sayGen && t.getPlaybackHeadPosition() < pcm.length && SystemClock.uptimeMillis() < until) SystemClock.sleep(20);
+        } finally {
+            playing = null;
+            try { t.stop(); } catch (Exception e) { }
+            t.release();
+        }
+    }
+
+    /** Cuts styled speech at once: newer generation, nothing queued, the sentence playing stops. */
+    private void cutStyled() {
+        sayGen++;
+        playQ.clear();
+        AudioTrack p = playing;
+        if (p != null) try { p.pause(); } catch (Exception e) { }
     }
 
     private android.speech.tts.Voice findVoice(String name) {
@@ -364,6 +449,13 @@ public class MainActivity extends Activity {
                     pauseMic(); // don't hear ourselves
                     // one sentence per utterance: the first one plays while the next is synthesized
                     String[] parts = text.split("(?<=[.!?;:])\\s+");
+                    if (styled()) {
+                        cutStyled(); tts.stop();
+                        int gen = sayGen;
+                        for (int i = 0; i < parts.length; i++)
+                            tts.synthesizeToFile(parts[i], null, sayFile(gen, i), "fx:" + gen + ":" + i + ":" + (i == parts.length - 1 ? 1 : 0));
+                        return;
+                    }
                     for (int i = 0; i < parts.length; i++) {
                         String id = (i == parts.length - 1 ? "last" : "part") + ":" + i;
                         tts.speak(parts[i], i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, id);
@@ -379,6 +471,7 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject();
             try {
                 o.put("engine", ttsEngine);
+                o.put("style", styled() ? "jarvis" : "normal");
                 JSONArray es = new JSONArray(), engines = new JSONArray();
                 for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0))
                     engines.put(r.serviceInfo.packageName);
@@ -424,8 +517,16 @@ public class MainActivity extends Activity {
             return f.getAbsolutePath();
         }
 
+        /** "jarvis" (calm, deeper, AI sound) or "normal"; saved. */
+        @JavascriptInterface
+        public void voiceStyle(final String style) {
+            getSharedPreferences("voice", 0).edit().putString("style", "normal".equals(style) ? "normal" : "jarvis").commit();
+            runOnUiThread(new Runnable() { public void run() { if (ttsReady) applyStyle(); } });
+        }
+
         @JavascriptInterface
         public void stopSpeaking() {
+            cutStyled();
             if (ttsReady) tts.stop();
             runOnUiThread(new Runnable() { public void run() { resumeMic(); } });
         }

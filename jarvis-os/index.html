@@ -1126,6 +1126,10 @@ let runId = 0;
 // Google's Latin American voices on the Echo: the first two are male (measured ~146 and ~154 Hz), the last two female
 const VOICES = ['es-us-x-esd-local', 'es-us-x-esf-local', 'es-us-x-sfb-local', 'es-us-x-esc-local'];
 function voiceRule(t){
+  if (/voz normal|voz (de )?jarvis|modo jarvis/.test(t) && JarvisHost.voiceStyle) { // the AI-butler sound on or off
+    const plain = /normal/.test(t);
+    return { kind:'voice', mood:'happy', reply: plain ? 'Listo, vuelvo a mi voz normal.' : 'Modo Jarvis activado. A sus órdenes.', act(){ JarvisHost.voiceStyle(plain ? 'normal' : 'jarvis'); } };
+  }
   let info; try { info = JSON.parse(JarvisHost.voices()); } catch { info = { voices: [] }; }
   const have = VOICES.filter(n => info.voices.some(v => v.name === n && v.local));
   if (!have.length) return { kind:'voice', mood:'sarcastic', reply:'No tengo otras voces instaladas.' };
@@ -1144,7 +1148,7 @@ function interpret(raw){
   }
 
   // ---- voice: "cambia de voz" goes to the next natural voice; "voz de hombre/mujer" picks among those
-  if (window.JarvisHost && JarvisHost.voices && /\b(cambia(r)? (de |la |tu )?voz|otra voz|voz de (hombre|mujer))\b/.test(t)) return voiceRule(t);
+  if (window.JarvisHost && JarvisHost.voices && /\b(cambia(r)? (de |la |tu )?voz|otra voz|voz de (hombre|mujer)|voz normal|voz (de )?jarvis|modo jarvis)\b/.test(t)) return voiceRule(t);
   // ---- the PC's power: "prende la PC" (Wake-on-LAN from here), "apágala", "suspende", "reinicia", "¿está prendida?"
   const power = pcPowerRule(t); if (power) return power;
   // ---- "…en la PC": the PC app does it with its own tools and answers back through the Echo
