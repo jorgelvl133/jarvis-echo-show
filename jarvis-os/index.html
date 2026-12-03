@@ -771,7 +771,9 @@ function speak(text, badge = 'jarvis'){
   return new Promise(res => {
     const est = 900 + text.length*58;
     let finished = false;
-    const done = () => { if (finished) return; finished = true; speakDone = null; nativeStarted = null; clearInterval(revealTimer); capText.textContent = text; res(); };
+    const done = () => { if (finished) return; finished = true; speakDone = null; nativeStarted = null; clearInterval(revealTimer); capText.textContent = text; res();
+      // a caller that doesn't reset the face would leave it mouthing silently with the caption up: give it 5 s, then calm down
+      setTimeout(() => { if (S.mood === 'speaking' && !speakDone) { setMood(baseMood()); hideCaptionLater(1500); } }, 5000); };
     speakDone = done;
     if (window.JarvisHost && JarvisHost.speak(text)) { // native Android TTS (Jarvis app)
       setMood('thinking'); // the engine is still synthesizing: start eyes + caption with the real sound
