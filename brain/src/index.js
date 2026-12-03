@@ -68,6 +68,9 @@ const MIGRATIONS = [
   [ // 5: each memory's meaning as a vector (Gemini embeddings), so "¿qué bebida me gusta?" finds "le gusta el café"
     `CREATE TABLE emb (id TEXT PRIMARY KEY, updated INTEGER NOT NULL, vec BLOB NOT NULL)`,
   ],
+  [ // 6: one key per paired device (only its sha256 is kept), so a lost phone is cut off without touching the others
+    `CREATE TABLE keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, device TEXT, created INTEGER NOT NULL, last_used INTEGER, revoked INTEGER NOT NULL DEFAULT 0)`,
+  ],
 ];
 // deeper thinking (analysis, plans, images, voice) at low thinking effort: ~5 s. Measured Dec 2026: 3.5-flash ~30 s, flash-latest often 503.
 const MODELS_SMART = ['gemini-3-flash-preview', 'gemini-flash-lite-latest'];
@@ -114,6 +117,14 @@ function sameKey(a, b) {
   return d === 0;
 }
 
+const b64url = b => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function sha256hex(s) {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return [...d].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+// what a backup holds (emb, the meaning vectors, is rebuilt from the memories)
+const EXPORT_TABLES = [...Object.keys(TABLES), 'messages', 'devices', 'activity', 'focus', 'energy', 'meta', 'keys'];
+
 // The key travels as "Authorization: Bearer <key>", or for WebSockets (browsers can't set headers) as the second
 // subprotocol: new WebSocket(url, ['jarvis', key]).
 function requestKey(req) {
@@ -129,9 +140,12 @@ export default {
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req); // the PC/phone web app
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     if (url.pathname === '/api/health') return json({ ok: true, name: 'jarvis-brain' });
-    const open = url.pathname === '/api/pair/claim'; // the only call without the key: trading a 6-digit code for it
-    if (!open && !sameKey(requestKey(req), env.BRAIN_KEY)) return json({ error: 'unauthorized' }, 401);
-    return env.BRAIN.get(env.BRAIN.idFromName('main')).fetch(req);
+    // the master key is checked here; a paired device's own key is checked by the Brain (it has the list). Overwrites any client value.
+    const k = requestKey(req), master = sameKey(k, env.BRAIN_KEY);
+    if (!master && !k.startsWith('jd_') && url.pathname !== '/api/pair/claim') return json({ error: 'unauthorized' }, 401);
+    const h = new Headers(req.headers);
+    h.set('X-Jarvis-Auth', master ? 'master' : 'device');
+    return env.BRAIN.get(env.BRAIN.idFromName('main')).fetch(new Request(req, { headers: h }));
   },
 };
 
@@ -161,6 +175,12 @@ export class Brain extends DurableObject {
   async fetch(req) {
     const url = new URL(req.url), path = url.pathname, device = (req.headers.get('X-Device') || url.searchParams.get('device') || 'web').slice(0, 40);
     try {
+      const master = req.headers.get('X-Jarvis-Auth') === 'master';
+      if (!master && path !== '/api/pair/claim') { // the only call without a key: trading a 6-digit code for one
+        const bad = await this.checkKey(requestKey(req));
+        if (bad) return json({ error: bad }, 401);
+        if (['/api/keys', '/api/import'].includes(path)) return json({ error: 'solo con la clave principal' }, 403);
+      }
       if (path === '/api/ws') return this.openSocket(req, device);
       if (path !== '/api/pair/claim') this.seen(device);
       this.ensureAlarm();
@@ -185,12 +205,23 @@ export class Brain extends DurableObject {
         case '/api/focus': return json(this.addFocus(body, device));
         case '/api/energy': return json(this.addEnergy(body, device));
         case '/api/pair/new': return json(this.pairNew());
-        case '/api/pair/claim': return json(...this.pairClaim(body));
+        case '/api/pair/claim': return json(...(await this.pairClaim(body)));
         case '/api/stats': return json(this.stats());
         case '/api/brief': return json(await this.brief(body, device));
         case '/api/calendar': return json(await this.calendarApi(req.method, body, Number(url.searchParams.get('days') || 1)));
         case '/api/weather': return json({ weather: await this.weather() });
         case '/api/nudges': return json(await this.nudgeTick(Number(body.at) || Date.now(), { dry: body.dry !== false }));
+        case '/api/keys': return json(this.keysApi(req.method, body));
+        case '/api/export': return json(this.exportAll());
+        case '/api/import': return json(this.importAll(body));
+        case '/api/status':
+          if (req.method === 'POST' && body.backup) {
+            const b = body.backup;
+            this.setMeta('backup', JSON.stringify({ ok: !!b.ok, file: String(b.file || '').slice(0, 200), bytes: Number(b.bytes) || 0,
+              error: b.error ? String(b.error).slice(0, 300) : null, device, at: Date.now() }));
+          }
+          if (req.method === 'POST' && body.tick) return json(this.healthTick(Number(body.tick))); // tests: the 5-minute check, at a given time
+          return json(this.status());
       }
       return json({ error: 'not found' }, 404);
     } catch (e) {
@@ -734,12 +765,16 @@ export class Brain extends DurableObject {
           const text = parts.map(p => p.text || '').join('').replace(/[*#_`]/g, '').replace(/\s+/g, ' ').trim();
           if (!text && !calls.length) { lastErr = `${model} empty (${c && c.finishReason})`; break; }
           const g = c.groundingMetadata;
+          if (this.getMeta('gemini:failSince')) this.setMeta('gemini:failSince', '');
+          this.setMeta('gemini:ok', String(Date.now()));
           return { text, calls, content: c.content, model,
                    web: !!(g && g.groundingChunks && g.groundingChunks.length), chips: (g && g.searchEntryPoint && g.searchEntryPoint.renderedContent) || '' };
         } catch (e) { lastErr = `${model} ${e.name === 'AbortError' ? 'timeout' : e.message}`; console.warn('gemini', lastErr); if (e.name === 'AbortError') (this.downUntil ||= {})[model] = Date.now() + 5 * 60000; break; }
         finally { clearTimeout(timer); }
       }
     }
+    if (!this.getMeta('gemini:failSince')) this.setMeta('gemini:failSince', String(Date.now()));
+    this.setMeta('gemini:err', lastErr.slice(0, 300));
     throw Object.assign(new Error(lastErr), { status: 502 });
   }
 
@@ -847,6 +882,7 @@ export class Brain extends DurableObject {
   /** Every 5 minutes: look at the day and, only if something is off, say so (one notice at a time). */
   async alarm() {
     try { await this.nudgeTick(); } catch (e) { console.error('nudge', e && e.stack || e); }
+    try { this.healthTick(); } catch (e) { console.error('health', e && e.stack || e); }
     await this.ctx.storage.setAlarm(Date.now() + NUDGE_EVERY);
   }
   ensureAlarm() {
@@ -937,7 +973,7 @@ export class Brain extends DurableObject {
     return { code, expiresIn: 300 };
   }
 
-  pairClaim(body) {
+  async pairClaim(body) {
     let p; try { p = JSON.parse(this.getMeta('pair') || 'null'); } catch { p = null; }
     if (!p || Date.now() > p.until) return [{ error: 'no hay código activo; pide uno nuevo' }, 400];
     if (String(body.code || '').trim() !== p.code) {
@@ -946,8 +982,105 @@ export class Brain extends DurableObject {
       return [{ error: 'código incorrecto' }, 403];
     }
     this.setMeta('pair', 'null');
-    this.broadcast({ type: 'paired', device: String(body.device || 'nuevo').slice(0, 40) });
-    return [{ key: this.env.BRAIN_KEY }, 200];
+    const device = String(body.device || 'nuevo').slice(0, 40);
+    // its own key, never expiring (no asking again after a reboot); only its hash is kept, and it can be cut off alone
+    const key = 'jd_' + b64url(crypto.getRandomValues(new Uint8Array(32)));
+    this.sql.exec(`INSERT INTO keys (id, hash, device, created) VALUES (?, ?, ?, ?)`, crypto.randomUUID().slice(0, 8), await sha256hex(key), device, Date.now());
+    this.broadcast({ type: 'paired', device });
+    return [{ key }, 200];
+  }
+
+  /** null if `key` is a paired device's live key, else why not ('revoked' tells the device to forget it and pair again). */
+  async checkKey(key) {
+    if (!key || !key.startsWith('jd_')) return 'unauthorized';
+    const r = this.sql.exec(`SELECT id, revoked, last_used FROM keys WHERE hash = ?`, await sha256hex(key)).toArray()[0];
+    if (!r) return 'unauthorized';
+    if (r.revoked) return 'revoked';
+    if (!r.last_used || Date.now() - r.last_used > 3600e3) this.sql.exec(`UPDATE keys SET last_used = ? WHERE id = ?`, Date.now(), r.id);
+    return null;
+  }
+
+  /** GET: the paired devices' keys (never the keys themselves). POST {revoke: id}: cut one off now. */
+  keysApi(method, body) {
+    if (method === 'POST' && body.revoke) {
+      const r = this.sql.exec(`SELECT device FROM keys WHERE id = ?`, String(body.revoke)).toArray()[0];
+      if (!r) throw Object.assign(new Error('no existe esa clave'), { status: 404 });
+      this.sql.exec(`UPDATE keys SET revoked = 1 WHERE id = ?`, String(body.revoke));
+      for (const ws of this.socketsWhere(t => t === r.device)) { try { ws.close(4001, 'revoked'); } catch { /* gone */ } }
+    }
+    return { keys: this.sql.exec(`SELECT id, device, created, last_used, revoked FROM keys ORDER BY created DESC`).toArray().map(k => ({ ...k, revoked: !!k.revoked })) };
+  }
+
+  /* ---------------- backups: the PC keeps copies on its own disk ---------------- */
+
+  /** Everything, for a backup file (the meaning vectors are left out: they're rebuilt from the memories). */
+  exportAll() {
+    const tables = {};
+    for (const t of EXPORT_TABLES) tables[t] = this.sql.exec(`SELECT * FROM ${t}`).toArray();
+    tables.meta = tables.meta.filter(r => r.k !== 'pair');
+    return { app: 'jarvis-brain', schema: Number(this.getMeta('schema')), v: this.version(), exported: Date.now(), tables };
+  }
+
+  /** A backup file back in: synced rows by last-write-wins, logs only where missing, nothing ever deleted. */
+  importAll(body) {
+    const T = (body && body.tables) || {}, n = {};
+    if (body.app !== 'jarvis-brain') throw Object.assign(new Error('no es un respaldo de Jarvis'), { status: 400 });
+    for (const t of Object.keys(TABLES)) for (const r of T[t] || []) {
+      const cur = r && this.sql.exec(`SELECT updated FROM ${t} WHERE id = ?`, String(r.id)).toArray()[0];
+      if (cur && cur.updated >= Number(r.updated)) continue; // already here (a rewrite would make every device download it again)
+      if (this.upsert(t, { ...r, deleted: !!r.deleted })) n[t] = (n[t] || 0) + 1;
+    }
+    for (const t of EXPORT_TABLES.filter(t => !TABLES[t])) {
+      const have = new Set(this.sql.exec(`SELECT * FROM ${t} LIMIT 0`).columnNames);
+      for (const r of T[t] || []) {
+        if (t === 'meta' && ['v', 'schema', 'pair'].includes(r.k)) continue; // this brain's own counters stay
+        const cols = Object.keys(r).filter(c => have.has(c));
+        if (!cols.length) continue;
+        const verb = t === 'energy' || t === 'devices' ? 'INSERT OR REPLACE' : 'INSERT OR IGNORE';
+        n[t] = (n[t] || 0) + this.sql.exec(`${verb} INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...cols.map(c => r[c])).rowsWritten;
+      }
+    }
+    this.vecs = null;
+    this.broadcast({ type: 'changes', v: this.version(), changes: {}, from: 'import' });
+    return { ok: true, imported: n };
+  }
+
+  /* ---------------- health: is everything alive? ---------------- */
+
+  status() {
+    const now = Date.now(), last = id => (this.sql.exec(`SELECT last_seen FROM devices WHERE id = ?`, id).toArray()[0] || {}).last_seen || null;
+    const meta = k => { try { return JSON.parse(this.getMeta(k) || 'null'); } catch { return null; } };
+    const failSince = Number(this.getMeta('gemini:failSince') || 0);
+    return {
+      brain: { ok: true, v: this.version(), schema: Number(this.getMeta('schema')), bytes: this.ctx.storage.sql.databaseSize, at: now },
+      echo: { online: this.socketsWhere(t => t === 'echo').length > 0, lastSeen: last('echo') },
+      pcs: this.socketsWhere(t => t.startsWith('pc-')).map(ws => this.ctx.getTags(ws)[0]),
+      gemini: { ok: !failSince, lastOk: Number(this.getMeta('gemini:ok') || 0) || null, failSince: failSince || null, error: failSince ? this.getMeta('gemini:err') : null },
+      calendar: !!this.getMeta('calendarUrl'),
+      backup: meta('backup'),
+    };
+  }
+
+  /** Every 5 minutes: if the Echo dropped off or Gemini stopped answering, tell the PC (once, and again when it's back). */
+  healthTick(now = Date.now()) {
+    const s = this.status(), L = local(now, this.settingsMap().tz || TZ_DEFAULT), quiet = L.hour >= 23 || L.hour < 7, sent = [];
+    s.sent = sent;
+    const watch = (id, bad, after, text, back) => {
+      const since = Number(this.getMeta('health:' + id) || 0), told = this.getMeta('health:' + id + ':told') === '1';
+      if (!bad) {
+        if (since) this.setMeta('health:' + id, '');
+        if (told) { this.setMeta('health:' + id + ':told', ''); sent.push(id + ':ok'); this.broadcast({ type: 'health', id, ok: true, text: back, to: 'pc', at: now }); }
+        return;
+      }
+      if (!since) return this.setMeta('health:' + id, String(now));
+      if (!told && now - since >= after && !quiet) {
+        this.setMeta('health:' + id + ':told', '1'); sent.push(id);
+        this.broadcast({ type: 'health', id, ok: false, text: text(Math.round((now - since) / 60000)), to: 'pc', at: now });
+      }
+    };
+    watch('echo', !s.echo.online, 15 * 60000, m => `El Echo lleva ${m} minutos desconectado de mi cerebro. Revisa que tenga luz y wifi.`, 'El Echo volvió a conectarse.');
+    watch('gemini', !s.gemini.ok, 10 * 60000, m => `Gemini no responde hace ${m} minutos: respondo solo lo básico. (${s.gemini.error || ''})`.slice(0, 300), 'Gemini volvió a responder.');
+    return s;
   }
 
   stats() {

@@ -38,7 +38,10 @@ Todas las rutas son `/api/...` y van con `Authorization: Bearer <BRAIN_KEY>` y `
 | `POST /api/log` `{text, reply}` | Lo que un dispositivo respondió solo, para que la conversación sea una |
 | `GET /api/messages?limit=50` | Conversación compartida |
 | `POST /api/say` `{text, to:'echo'}` | Que el Echo diga algo en voz alta |
-| `POST /api/pair/new` → `{code}` / `POST /api/pair/claim` `{code}` → `{key}` | Vincular un dispositivo (código de 6 dígitos, 5 minutos, 5 intentos) |
+| `POST /api/pair/new` → `{code}` / `POST /api/pair/claim` `{code, device}` → `{key}` | Vincular un dispositivo (código de 6 dígitos, 5 minutos, 5 intentos). Cada uno recibe su propia clave `jd_…` que no vence (solo se guarda su hash) |
+| `GET /api/keys` · `POST {revoke: id}` | Claves de los dispositivos vinculados; revocar corta solo a ese (responde 401 `revoked` y ese equipo la olvida). Solo con la clave principal |
+| `GET /api/export` · `POST /api/import` | Respaldo completo / devolverlo (solo agrega lo que falta y lo más nuevo, nunca borra; import solo con la clave principal). La PC guarda uno diario en `E:\Jarvis\Respaldos`; restaurar: `node tools/restore.mjs <archivo>` |
+| `GET /api/status` · `POST {backup}` | Salud: cerebro, Echo, PCs, Gemini, calendario, último respaldo. Cada 5 min avisa a la PC si el Echo lleva 15 min desconectado (no de noche) o Gemini 10 min sin responder |
 | `GET /api/stats` | Conteos, dispositivos, tamaño de la base |
 | `POST /api/agent` `{text, tools, image?, audio?}` / `{session, results}` | Jarvis con herramientas del dispositivo (modelo más listo si hay imagen, audio o una pregunta de análisis) |
 | `POST /api/activity` / `GET /api/activity/summary` | Lo que haces en la PC (la app de PC lo envía cada minuto) |

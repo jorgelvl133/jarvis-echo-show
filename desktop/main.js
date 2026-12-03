@@ -7,6 +7,7 @@ const tools = require('./tools');
 const { Tracker } = require('./tracker');
 const { EnergyMeter } = require('./energy');
 const organizer = require('./organizer');
+const backup = require('./backup');
 
 const BRAIN = 'https://jarvis-brain.jorgelvl133.workers.dev';
 const DEVICE = 'pc-' + os.hostname().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
@@ -42,7 +43,9 @@ async function api(p, body) {
   try {
     const r = await fetch(BRAIN + p, { method: body ? 'POST' : 'GET', signal: ctl.signal, headers: { Authorization: 'Bearer ' + KEY, 'X-Device': DEVICE, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
-    if (r.status === 401) { KEY = ''; try { fs.unlinkSync(userFile('key.bin')); } catch {} send('state', state()); throw new Error('Este equipo ya no está vinculado'); }
+    // only a key the brain says was cut off is forgotten: a hiccup must never make you pair again
+    if (r.status === 401 && j.error === 'revoked') { KEY = ''; try { fs.unlinkSync(userFile('key.bin')); } catch {} send('state', state()); throw new Error('Este equipo ya no está vinculado'); }
+    if (r.status === 401) throw new Error('el cerebro no aceptó la clave');
     if (!r.ok) throw new Error(j.error || 'cerebro ' + r.status);
     return j;
   } finally { clearTimeout(t); }
@@ -264,7 +267,11 @@ function connect() {
   if (!KEY) return;
   clearTimeout(wsTimer);
   try { ws = new WebSocket(BRAIN.replace(/^http/, 'ws') + '/api/ws?device=' + DEVICE, ['jarvis', KEY]); } catch { wsTimer = setTimeout(connect, 10000); return; }
-  ws.onopen = () => { live = true; send('state', state()); };
+  ws.onopen = () => {
+    live = true; send('state', state());
+    if (down.warned) new Notification({ title: 'Jarvis', body: 'Ya volví a conectarme con mi cerebro.' }).show();
+    down.since = 0; down.warned = false;
+  };
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === 'say' && m.from !== DEVICE && ['pc', 'all', DEVICE].includes(m.to)) { withPanel(() => send('say', m.text)); new Notification({ title: 'Jarvis', body: m.text }).show(); }
@@ -282,19 +289,45 @@ function connect() {
       new Notification({ title: 'Jarvis', body: m.text }).show();
       send('mood', 'confused'); setTimeout(() => !busy && send('mood', 'idle'), 2500);
     }
+    else if (m.type === 'health' && m.to === 'pc') { new Notification({ title: m.ok ? 'Jarvis' : 'Jarvis: atención', body: m.text }).show(); send('data-changed'); }
     else if (m.type === 'messages' && m.from !== DEVICE) send('history-changed');
     else if ((m.type === 'analytics' || m.type === 'changes') && m.from !== DEVICE) send('data-changed');
   };
-  ws.onclose = () => { live = false; send('state', state()); wsTimer = setTimeout(connect, 5000); };
+  ws.onclose = () => { live = false; down.since ||= Date.now(); send('state', state()); wsTimer = setTimeout(connect, 5000); };
   ws.onerror = () => {};
 }
 setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); }, 25000);
+// the brain out of reach for 3 minutes: say so once (and whether it's the internet), and again when it's back
+const down = { since: 0, warned: false };
+setInterval(async () => {
+  if (!KEY || live || !down.since || down.warned || Date.now() - down.since < 3 * 60000) return;
+  down.warned = true;
+  const net = await fetch('https://www.google.com/generate_204', { signal: AbortSignal.timeout(5000) }).then(() => true, () => false);
+  new Notification({ title: 'Jarvis: atención', body: net ? 'No puedo conectarme con mi cerebro (Cloudflare). Sigo intentando; el Echo puede estar sin respuestas.'
+    : 'Esta PC se quedó sin internet: no llego a mi cerebro. Sigo intentando.' }).show();
+}, 30000);
+
+/* ---------- backups on this PC's disk (see backup.js) ---------- */
+async function backupDue() {
+  try {
+    const r = await backup.run({ exportAll: () => api('/api/export') });
+    if (!r.made && !r.folded.length) return;
+    if (r.fallback) new Notification({ title: 'Jarvis', body: 'No encontré el disco E:, guardé el respaldo en ' + r.dir }).show();
+    await api('/api/status', { backup: { ok: true, file: path.basename(r.file), bytes: r.bytes } }).catch(() => {});
+  } catch (e) {
+    console.warn('backup', e.message);
+    // offline, the "no llego a mi cerebro" notice already said it
+    if (live) new Notification({ title: 'Jarvis: atención', body: 'No pude hacer el respaldo de hoy: ' + e.message }).show();
+    api('/api/status', { backup: { ok: false, error: e.message } }).catch(() => {});
+  }
+}
 
 /* ---------- activity ---------- */
 const tracker = new Tracker({ send: body => api('/api/activity', body.now ? { ...body, now: { ...body.now, idle: powerMonitor.getSystemIdleTime() } } : body), exclude: settings.exclude });
 let meter = null;
 function onPaired() {
   send('state', state()); connect(); tracker.setPaused(settings.paused); tracker.start(); reportNetwork(); setInterval(reportNetwork, 30 * 60000);
+  setTimeout(backupDue, 120000); setInterval(backupDue, 6 * 3600e3); // once a day; checked every 6 h in case the PC stays on
   if (!meter) { meter = new EnergyMeter({ send: body => api('/api/energy', body), idleState: s => powerMonitor.getSystemIdleState(s), config: settings.energy || {} }); meter.start(); }
 }
 
@@ -311,7 +344,7 @@ ipcMain.on('bubble-menu', () => tray.popUpContextMenu());
 ipcMain.on('panel-hide', () => { if (panelOpen()) panel.hide(); });
 ipcMain.on('mood', (_e, m) => send('mood', m)); // the panel tells the face it's listening / speaking
 // the dashboard reads the brain through here (only these calls: the page never sees the key)
-const BRAIN_OK = /^\/api\/(analytics|insights|sync|focus|wake-pc|activity\/summary)(\?|$)/;
+const BRAIN_OK = /^\/api\/(analytics|insights|sync|focus|wake-pc|activity\/summary|status)(\?|$)/;
 ipcMain.handle('brain', (_e, p, body) => { if (!BRAIN_OK.test(String(p))) throw new Error('no permitido'); return api(p, body); });
 ipcMain.handle('power', (_e, a) => doPower(String(a)));
 ipcMain.handle('focus', (_e, a) => a && a.action === 'start' ? focusApi.start(Math.min(180, Math.max(1, a.minutes | 0)), String(a.label || '')) : a && a.action === 'stop' ? focusApi.stop(false) : focusState());
@@ -335,7 +368,7 @@ app.whenReady().then(() => {
   if (process.argv.includes('--dashboard')) showDashboard();
   setTimeout(organizerDue, 90000); setInterval(organizerDue, 3 * 3600e3); // tidy up a minute and a half after the PC starts
   powerMonitor.on('suspend', () => meter && meter.flush());
-  powerMonitor.on('resume', () => meter && meter.resume());
+  powerMonitor.on('resume', () => { if (meter) meter.resume(); if (down.since) down.since = Date.now(); }); // asleep isn't "brain down"
   // test hook: --shot=file.png saves the dashboard as you'd see it
   const shot = process.argv.find(a => a.startsWith('--shot='));
   if (shot) { showDashboard(); setTimeout(async () => { if (process.argv.includes('--scroll')) { await dash.webContents.executeJavaScript("document.querySelector('main').scrollTop = 1e9"); await new Promise(r => setTimeout(r, 400)); }

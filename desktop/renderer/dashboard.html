@@ -168,6 +168,11 @@ table.t th{color:var(--muted);font-weight:500}
   </section>
 
   <section class="card" style="grid-column:span 12">
+    <h2>Sistema<span class="sp"></span><span id="sysAt" style="font-weight:400;color:var(--faint)"></span></h2>
+    <div class="en-nums" id="sys" style="display:grid;grid-template-columns:repeat(4,1fr)"></div>
+  </section>
+
+  <section class="card" style="grid-column:span 12">
     <h2>Luz: cuánto consumen y cuánto te cuestan<span class="sp"></span>
       <span class="goal" style="font-weight:400">Tarifa <input id="tariffIn" type="number" min="0.1" max="3" step="0.01" style="width:58px" title="Soles por kWh, con IGV (mira tu recibo)"> S/ por kWh</span></h2>
     <div class="energy">
@@ -228,6 +233,21 @@ async function load() {
   try { A = await jarvis.brain('/api/analytics?days=' + days); render(); }
   catch (e) { $('#sub').textContent = 'No pude cargar: ' + e.message.replace(/^Error invoking remote method '\w+': (Error: )?/, ''); }
   finally { busy = false; }
+  health();
+}
+/* ---------- is everything alive? brain, Echo, Gemini, the last backup ---------- */
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'ahora' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} días`; };
+async function health() {
+  const cell = (lbl, ok, v, s) => `<div><div class="lbl">${lbl}</div><div class="v" style="color:${ok ? 'var(--ok, #4ade80)' : 'var(--bad, #f87171)'}">${esc(v)}</div><div class="s">${esc(s)}</div></div>`;
+  let s;
+  try { s = await jarvis.brain('/api/status'); }
+  catch { $('#sys').innerHTML = cell('Cerebro', false, 'Sin conexión', 'no llego a Cloudflare') ; return; }
+  const b = s.backup, g = s.gemini, size = n => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+  $('#sys').innerHTML = cell('Cerebro', true, 'En línea', `${size(s.brain.bytes)} guardados`)
+    + cell('Echo', s.echo.online, s.echo.online ? 'Conectado' : 'Desconectado', s.echo.online ? 'en vivo' : s.echo.lastSeen ? 'última señal ' + ago(s.echo.lastSeen) : '')
+    + cell('Gemini', g.ok, g.ok ? 'Responde' : 'No responde', g.ok ? (g.lastOk ? 'última respuesta ' + ago(g.lastOk) : '') : 'desde ' + ago(g.failSince))
+    + cell('Respaldo', !!(b && b.ok && Date.now() - b.at < 36 * 3600e3), b ? (b.ok ? ago(b.at) : 'Falló') : 'Aún no', b ? (b.ok ? `${b.file} · ${size(b.bytes)}` : b.error) : 'se hace solo, una vez al día');
+  $('#sysAt').textContent = 'revisado ' + new Date().toLocaleTimeString('es-PE', { hour: 'numeric', minute: '2-digit' });
 }
 function render() {
   const t = A.today, h = new Date().getHours();

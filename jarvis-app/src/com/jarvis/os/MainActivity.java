@@ -95,12 +95,51 @@ public class MainActivity extends Activity {
         });
         setContentView(web);
         web.loadUrl("file:///android_asset/jarvis/index.html");
+        Alarm.arm(this);              // after a reboot or an update, the next alarm again
+        earWatch.postDelayed(watchEar, 30000);
+        onNewIntent(getIntent());
     }
+
+    /* ---------------- alarms (see Alarm.java) ---------------- */
+
+    private boolean alarmAck;
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        final String id = i == null ? null : i.getStringExtra("alarm");
+        if (id == null) return;
+        i.removeExtra("alarm");
+        alarmAck = false;
+        js("jarvisVoice.alarm(" + JSONObject.quote(id) + ")");
+        earWatch.postDelayed(new Runnable() { public void run() {
+            if (!alarmAck) { android.util.Log.w("alarm", "page silent: ringing by itself"); Alarm.sound(MainActivity.this, true); }
+        } }, 6000);
+        Alarm.arm(this); // the one after
+    }
+
+    /* ---------------- the mic watchdog ---------------- */
+    // The mic is paused while Jarvis speaks or Google listens, and resumed when that ends. If an "ended" never comes
+    // (TTS engine hiccup, Google stuck) or the recorder dies, Jarvis went deaf until restarted: every 30 s, fix it.
+    private final Handler earWatch = new Handler(android.os.Looper.getMainLooper());
+    private long pausedAt, voiceAt;
+    private boolean googleBusy;
+    private final Runnable watchEar = new Runnable() { public void run() {
+        long now = SystemClock.uptimeMillis();
+        boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        if (speech == null) { if (mic && voiceAt > 0 && now - voiceAt > 120000) { android.util.Log.w("ear", "voice never loaded: retrying"); voiceAt = 0; startVoice(); } }
+        else if (listening && (!speech.isOn() || now - speech.lastBuf > 15000)) {
+            android.util.Log.w("ear", "mic stuck: restarting it"); speech.stop(); listening = false; resumeMic();
+        } else if (!listening && !googleBusy && !(tts != null && tts.isSpeaking()) && now - pausedAt > 45000) {
+            android.util.Log.w("ear", "mic left paused: resuming it"); resumeMic();
+        }
+        earWatch.postDelayed(this, 30000);
+    } };
 
     /* ---------------- voice in: Vosk ---------------- */
 
     private void startVoice() {
-        if (speech != null) return;
+        if (speech != null || voiceAt > 0) return;
+        voiceAt = SystemClock.uptimeMillis();
         startForegroundService(new Intent(this, MicService.class)); // must start while we're in front
         js("jarvisVoice.status('loading')");
         new Thread(new Runnable() {
@@ -159,10 +198,11 @@ public class MainActivity extends Activity {
     }
 
     private void pauseMic() {
-        if (speech != null && listening) { speech.stop(); listening = false; } // releases the mic for other apps
+        if (speech != null && listening) { speech.stop(); listening = false; pausedAt = SystemClock.uptimeMillis(); } // releases the mic for other apps
     }
 
     private void voiceError(Exception e) {
+        if (speech == null) voiceAt = SystemClock.uptimeMillis() - 90000; // failed to load: the watchdog retries in ~30 s
         js("jarvisVoice.status(" + JSONObject.quote("error: " + e.getMessage()) + ")");
     }
 
@@ -190,13 +230,14 @@ public class MainActivity extends Activity {
     private final Runnable gGiveUp = new Runnable() { public void run() {
         android.util.Log.i("ear", "google timeout");
         if (google != null) { google.destroy(); google = null; } // a fresh one next time
-        resumeMic(); js("jarvisVoice.gError(-2)");
+        googleBusy = false; resumeMic(); js("jarvisVoice.gError(-2)");
     } };
 
     /** Vosk stays the offline ear for "Jarvis"; what follows goes to Google. The page falls back to Vosk on errors. */
     private void listenCommand() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("jarvisVoice.gError(-1)"); return; }
         pauseMic(); // one app on the mic at a time
+        googleBusy = true;
         if (google == null) {
             google = SpeechRecognizer.createSpeechRecognizer(this);
             google.setRecognitionListener(new android.speech.RecognitionListener() {
@@ -204,8 +245,8 @@ public class MainActivity extends Activity {
                 public void onPartialResults(Bundle b) { // still talking: push the give-up watchdog out
                     gWatch.removeCallbacks(gGiveUp); gWatch.postDelayed(gGiveUp, 8000);
                     js("jarvisVoice.gPartial(" + JSONObject.quote(first(b)) + ")"); }
-                public void onResults(Bundle b) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google: " + first(b)); resumeMic(); js("jarvisVoice.gResult(" + JSONObject.quote(first(b)) + ")"); }
-                public void onError(int e) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google error " + e); resumeMic(); js("jarvisVoice.gError(" + e + ")"); }
+                public void onResults(Bundle b) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google: " + first(b)); googleBusy = false; resumeMic(); js("jarvisVoice.gResult(" + JSONObject.quote(first(b)) + ")"); }
+                public void onError(int e) { gWatch.removeCallbacks(gGiveUp); android.util.Log.i("ear", "google error " + e); googleBusy = false; resumeMic(); js("jarvisVoice.gError(" + e + ")"); }
                 public void onBeginningOfSpeech() { }
                 public void onRmsChanged(float db) { }
                 public void onBufferReceived(byte[] b) { }
@@ -406,6 +447,16 @@ public class MainActivity extends Activity {
             } catch (Exception e) { android.util.Log.w("ear", "testWake", e); return -1; }
         }
 
+        /** The page's timers, alarms and reminders: [{id, kind, at, label}] (Android rings them even if the page can't). */
+        @JavascriptInterface
+        public void alarms(String json) { Alarm.schedule(MainActivity.this, json); }
+        /** The page is ringing it (cancels the 6 s fallback). */
+        @JavascriptInterface
+        public void alarmAck() { alarmAck = true; }
+        /** The loud alarm sound on/off. */
+        @JavascriptInterface
+        public void alarmSound(boolean on) { alarmAck = true; Alarm.sound(MainActivity.this, on); }
+
         @JavascriptInterface
         public void listenCommand() { runOnUiThread(new Runnable() { public void run() { MainActivity.this.listenCommand(); } }); }
 
@@ -550,6 +601,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (speech != null) speech.shutdown();
         gWatch.removeCallbacksAndMessages(null);
+        earWatch.removeCallbacksAndMessages(null);
         if (google != null) google.destroy();
         if (tts != null) tts.shutdown();
         super.onDestroy();

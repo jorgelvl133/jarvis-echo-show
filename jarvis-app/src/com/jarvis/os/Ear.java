@@ -27,6 +27,9 @@ class Ear {
     volatile boolean voskOn;
     private volatile boolean on;
     private Thread thread;
+    volatile long lastBuf;                       // when the loop last got audio (the watchdog restarts a stuck mic)
+
+    boolean isOn() { return on; }
 
     Ear(Oww oww, Recognizer vosk, Wake wake) { this.oww = oww; this.vosk = vosk; this.wake = wake; }
 
@@ -60,11 +63,23 @@ class Ear {
         long lastWake = 0, logAt = 0, openUntil = 0;
         float best = 0;
         boolean fed = false;
+        int zeros = 0;
+        lastBuf = SystemClock.uptimeMillis();
         while (on) {
             int n = 0;
             while (n < buf.length && on) { int r = ar.read(buf, n, buf.length - n); if (r <= 0) break; n += r; }
-            if (n < buf.length) continue;
+            if (n < buf.length) { if (n < 0 || ar.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) break; continue; }
             long now = SystemClock.uptimeMillis();
+            lastBuf = now;
+            // digital silence (every sample 0) for ~20 s: the driver stopped feeding us; a fresh recorder fixes it
+            boolean allZero = true; for (short v : buf) if (v != 0) { allZero = false; break; }
+            if (!allZero) zeros = 0;
+            else if (++zeros > 250) {
+                Log.w("ear", "mic gave only zeros for 20 s: reopening it");
+                ar.stop(); ar.release();
+                ar = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, Oww.CHUNK * 2 * 4));
+                ar.startRecording(); zeros = 0; continue;
+            }
             if (oww != null) {
                 double e = rms(buf);
                 if (e > Math.max(floor * 2, 50)) openUntil = now + 2000; // quiet room 8-40, a voice across the room 150+
@@ -87,8 +102,9 @@ class Ear {
                 else l.onPartialResult(vosk.getPartialResult());
             } else if (fed) { fed = false; vosk.getFinalResult(); } // drop a half-heard sentence
         }
-        ar.stop();
+        try { ar.stop(); } catch (Exception ignored) { }
         ar.release();
+        on = false; // ended by itself (read error): the watchdog sees it and starts again
     }
 
     private float detect(short[] chunk) {

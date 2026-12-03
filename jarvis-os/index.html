@@ -208,6 +208,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
     <header id="topbar">
       <div class="sp"></div>
+      <button class="pill" id="brainPill" hidden aria-label="Sin conexión" style="background:rgba(255,80,60,.22);color:#ffb0a0"></button>
       <button class="pill" id="timerPill" hidden aria-label="Temporizador"></button>
       <button class="pill" id="wxPill" hidden aria-label="Clima"></button>
       <div class="pill" id="clock"></div>
@@ -1038,17 +1039,19 @@ function beep(){ // three short tones, made in code (no sound files)
   } catch (e) { console.warn('beep', e); }
 }
 async function fireSched(it){
+  host('alarmAck'); // Android's own copy of this alarm stands down
   S.ringing = it; const id = ++runId; stopSpeech(); wakeScreen(); WAKE.awake = false; toFront(); syncVosk(); // "para" needs Vosk
   setMood('alert'); openHud('ring'); beep();
   await speak(it.kind === 'reminder' ? `Recordatorio: ${it.label}.` : it.kind === 'alarm' ? `Son las ${hm(new Date())}. Hora de despertar.` : `Se acabó el ${it.label.toLowerCase()}.`);
   if (S.ringing !== it || id !== runId) return;
   setMood('alert');
-  ringIv = setInterval(beep, 1600);
+  // alarms ring loud on Android's alarm channel, getting louder; timers and reminders beep
+  if (!(it.kind === 'alarm' && host('alarmSound', true) !== null)) ringIv = setInterval(beep, 1600);
   ringEnd = setTimeout(() => stopRing(), 120000); // gives up after two minutes
 }
 function stopRing(snoozeMin = 0){
   const it = S.ringing; if (!it) return;
-  S.ringing = null; clearInterval(ringIv); clearTimeout(ringEnd);
+  S.ringing = null; clearInterval(ringIv); clearTimeout(ringEnd); host('alarmSound', false);
   if (snoozeMin) addSched(it.kind, Date.now() + snoozeMin * 60000, it.label);
   if (S.hud === 'ring') closeHud();
   setMood(baseMood()); caption(null);
@@ -1067,7 +1070,9 @@ function schedRows(){
     <button class="x sm" data-a="schedDel" data-v="${x.id}" aria-label="Quitar">×</button></div>`).join('')
     : '<p class="empty">Nada programado. Di «Hey Jarvis» y luego «pon un temporizador de diez minutos».</p>';
 }
+const syncAlarms = () => host('alarms', JSON.stringify(S.sched.map(x => ({ id: String(x.id), kind: x.kind, at: x.at, label: x.label }))));
 function refreshSchedUI(){
+  syncAlarms();
   if (S.hud === 'clock') $('#schedList').innerHTML = schedRows();
   if (S.hud === 'calendar') openHud('calendar');
 }
@@ -1553,6 +1558,12 @@ const jarvisVoice = {
     lookT = { x: clamp(x * 60, -60, 60), y: clamp(y * 34, -34, 34) };
     followUntil = now + 1500; // pauses the random glances while you're there
   },
+  alarm(id){
+    const it = S.sched.find(x => String(x.id) === String(id));
+    if (S.ringing) { host('alarmAck'); return; }
+    if (it) { removeSched(x => x === it); fireSched(it); }
+    else host('alarmAck'); // already rung, or deleted
+  },
   wake(score){ // the "Hey Jarvis" detector fired
     console.log('voice: hey jarvis', score);
     if (S.ringing || WAKE.awake || GOOGLE.on) return;
@@ -1841,7 +1852,7 @@ function connectCloud(){
   if (!cloudOn()) return;
   const ws = new WebSocket(CONFIG.BRAIN_URL.replace(/^http/, 'ws') + '/api/ws?device=echo', ['jarvis', cloudKey()]);
   CLOUD.ws = ws;
-  ws.onopen = async () => { CLOUD.live = true; console.log('brain: live'); try { await pull(); } catch {} flush(); };
+  ws.onopen = async () => { CLOUD.live = true; brainBack(); console.log('brain: live'); try { await pull(); } catch {} flush(); };
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === 'changes' && m.from !== 'echo') { applyRemote(m.changes); CLOUD.v = Math.max(CLOUD.v, m.v); store.set('jarvis.cloudV', String(CLOUD.v)); }
@@ -1856,9 +1867,26 @@ function connectCloud(){
     else if (m.type === 'nudge' && m.to === 'echo') onNudge(m);
     else if (m.type === 'paired') { const id = ++runId; respond({ mood:'happy', gesture:'joy', reply:'Listo, vinculé tu nuevo dispositivo.' }, id); }
   };
-  ws.onclose = () => { CLOUD.live = false; setTimeout(connectCloud, 5000); };
+  ws.onclose = () => { if (CLOUD.live || !CLOUD.downSince) CLOUD.downSince = Date.now(); CLOUD.live = false; setTimeout(connectCloud, 5000); };
 }
 setInterval(() => { if (CLOUD.ws && CLOUD.ws.readyState === 1) CLOUD.ws.send('{"type":"ping"}'); }, 25000);
+// Without the brain the Echo still does the basics (time, alarms, timers, weather, lights). After 3 minutes down it
+// tells you once, and tells you again when it's back. A red pill says whether the internet or the brain is missing.
+async function brainCheck(){
+  if (!cloudOn() || CLOUD.live || !CLOUD.downSince || Date.now() - CLOUD.downSince < 3 * 60000) return;
+  const net = await fetch('https://www.google.com/generate_204', { mode:'no-cors', cache:'no-store' }).then(() => true, () => false);
+  const pill = $('#brainPill'); pill.hidden = false; pill.textContent = net ? '⚠ Sin cerebro' : '⚠ Sin internet';
+  if (CLOUD.warned || deep || isNight() || busy()) return;
+  CLOUD.warned = true;
+  respond({ mood:'sarcastic', gesture:'concerned', reply: (net ? 'Perdí la conexión con mi cerebro en la nube.' : 'Me quedé sin internet.') +
+    ' Sigo con lo básico: la hora, alarmas, temporizadores y las luces. Te aviso cuando vuelva.' }, ++runId);
+}
+function brainBack(){
+  const was = CLOUD.downSince && Date.now() - CLOUD.downSince > 3 * 60000, told = CLOUD.warned;
+  CLOUD.downSince = 0; CLOUD.warned = false; $('#brainPill').hidden = true;
+  if (was && told && !deep && !isNight()) setTimeout(() => !busy() && respond({ mood:'happy', gesture:'joy', reply:'Ya volví a conectarme con mi cerebro.' }, ++runId), 1500);
+}
+setInterval(brainCheck, 30000);
 
 /** The brain answers (shared memory + conversation); null if it can't (offline / not configured). */
 async function cloudAsk(question){
@@ -1969,6 +1997,7 @@ const INTENTS = [/alarma|despiert/, /temporizador|timer/, /recuerdame|recordator
 const multiIntent = t => / y /.test(t) && INTENTS.filter(re => re.test(t)).length >= 2;
 
 async function cloudStart(){
+  syncAlarms(); // Android's copy, after a restart or an update
   if (!cloudOn()) return console.log('brain: not configured');
   ensureIds();
   try { await pull(); } catch (e) { console.warn('brain: start offline', e.message); }

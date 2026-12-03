@@ -34,11 +34,13 @@ ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-
 r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
 ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
 r = await api('/api/stats');
-ok(r.status === 200 && r.j.schema === 5, 'stats + schema', JSON.stringify(r.j));
+ok(r.status === 200 && r.j.schema === 6, 'stats + schema', JSON.stringify(r.j));
 const ws = await socket('pc-test');
 ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
 let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
 ok(bad, 'websocket with wrong key refused');
+r = await api('/api/status');
+ok(r.status === 200 && r.j.brain.ok && 'echo' in r.j && 'gemini' in r.j, 'status', JSON.stringify(r.j));
 
 if (!LIGHT) {
   // --- sync: insert, read back with types
@@ -102,11 +104,70 @@ if (!LIGHT) {
   ok(/^\d{6}$/.test(code), 'pair code');
   ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code: code === '123456' ? '654321' : '123456' } })).status === 403, 'wrong code -> 403');
   r = await api('/api/pair/claim', { method: 'POST', key: null, body: { code, device: 'phone' } });
-  ok(r.status === 200 && r.j.key === KEY, 'right code -> key');
+  const devKey = r.j.key;
+  ok(r.status === 200 && /^jd_[\w-]{40,}$/.test(devKey) && devKey !== KEY, 'right code -> its own key', JSON.stringify(r.j));
   ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code } })).status === 400, 'code works once');
   const c2 = (await api('/api/pair/new', { method: 'POST' })).j.code;
   for (let i = 0; i < 5; i++) await api('/api/pair/claim', { method: 'POST', key: null, body: { code: 'x' + i } });
   ok((await api('/api/pair/claim', { method: 'POST', key: null, body: { code: c2 } })).status === 400, '5 wrong tries kill the code');
+
+  // --- per-device keys: work everywhere but the key list and imports; cut off alone
+  ok((await api('/api/stats', { key: devKey, device: 'phone' })).status === 200, 'device key works');
+  let dws = null; try { dws = await socket('phone', devKey); } catch { /* refused */ }
+  ok(dws && dws.ws.protocol === 'jarvis', 'device key opens the websocket');
+  ok((await api('/api/stats', { key: devKey + 'x' })).status === 401, 'tampered device key -> 401');
+  ok((await api('/api/keys', { key: devKey })).status === 403, 'device key cannot list keys');
+  ok((await api('/api/import', { method: 'POST', key: devKey, body: {} })).status === 403, 'device key cannot import');
+  r = await api('/api/keys');
+  const mine = r.j.keys.find(k => k.device === 'phone' && !k.revoked);
+  ok(mine && !('hash' in mine) && mine.last_used, 'key list: device, last use, no hash', JSON.stringify(r.j.keys[0]));
+  r = await api('/api/keys', { method: 'POST', body: { revoke: mine.id } });
+  ok(r.j.keys.find(k => k.id === mine.id).revoked === true, 'revoke');
+  r = await api('/api/stats', { key: devKey });
+  ok(r.status === 401 && r.j.error === 'revoked', 'revoked key -> 401 revoked', JSON.stringify(r.j));
+  await wait(300);
+  ok(dws && dws.ws.readyState >= 2, 'revoked device socket closed');
+  ok((await api('/api/stats')).status === 200, 'master key unaffected');
+
+  // --- backups: export, import (nothing lost, nothing duplicated), status
+  r = await api('/api/export');
+  const dump = r.j;
+  ok(r.status === 200 && dump.app === 'jarvis-brain' && dump.schema === 6 && dump.tables.tasks.length && dump.tables.messages.length
+    && !dump.tables.emb && !dump.tables.meta.some(m => m.k === 'pair'), 'export', Object.keys(dump.tables || {}).join());
+  ok(dump.tables.keys.every(k => k.hash.length === 64), 'export keeps key hashes only');
+  ok((await api('/api/import', { method: 'POST', body: { tables: {} } })).status === 400, 'import of a non-backup -> 400');
+  const msgs0 = (await api('/api/stats')).j.messages, tOld = dump.tables.tasks.find(x => x.id === t1);
+  const extra = { id: Math.max(...dump.tables.messages.map(m => m.id)) + 1000 + Math.floor(Math.random() * 1000), role: 'user', text: 'mensaje recuperado', device: 'test', at: Date.now() };
+  r = await api('/api/import', { method: 'POST', body: { ...dump, tables: { ...dump.tables, messages: [...dump.tables.messages, extra],
+    tasks: [{ ...tOld, text: 'versión vieja del respaldo', updated: tOld.updated - 1 }] } } });
+  ok(r.status === 200 && r.j.ok, 'import', JSON.stringify(r.j));
+  ok((await api('/api/stats')).j.messages === msgs0 + 1, 'import adds only the missing message');
+  r = await api('/api/sync?since=0');
+  ok(!r.j.more ? r.j.changes.tasks.find(x => x.id === t1).text === 'comprar pan integral' : true, 'import never overwrites newer rows');
+  r = await api('/api/status', { method: 'POST', body: { backup: { ok: true, file: 'jarvis-2026-12-02.json.gz', bytes: 1234 } } });
+  ok(r.status === 200 && r.j.brain.ok && r.j.backup.ok && r.j.backup.bytes === 1234 && 'gemini' in r.j && 'echo' in r.j, 'status + backup report', JSON.stringify(r.j));
+
+  // --- health: the Echo gone 15 minutes (daytime) -> one notice to the PC; quiet at night
+  const day = Date.UTC(2026, 10, 25, 15, 0), night = Date.UTC(2026, 10, 26, 6, 0); // 10:00, and 01:00 the next night, in Lima
+  let echo = await socket('echo');
+  await api('/api/status', { method: 'POST', body: { tick: day - 60000 } }); // a clean start (earlier runs leave state)
+  echo.ws.close(); await wait(300);
+  await api('/api/status', { method: 'POST', body: { tick: day } });
+  r = await api('/api/status', { method: 'POST', body: { tick: day + 10 * 60000 } });
+  ok(!r.j.sent.includes('echo'), 'not yet at 10 min');
+  ws.events.length = 0;
+  r = await api('/api/status', { method: 'POST', body: { tick: day + 16 * 60000 } });
+  await wait(300);
+  ok(r.j.sent.includes('echo') && ws.events.some(e => e.type === 'health' && e.id === 'echo' && !e.ok && e.to === 'pc'), 'Echo gone 16 min -> notice to the PC', JSON.stringify(r.j.sent));
+  r = await api('/api/status', { method: 'POST', body: { tick: day + 21 * 60000 } });
+  ok(!r.j.sent.includes('echo'), 'told once');
+  echo = await socket('echo');
+  r = await api('/api/status', { method: 'POST', body: { tick: day + 26 * 60000 } });
+  ok(r.j.sent.includes('echo:ok'), 'Echo back -> "volvió"', JSON.stringify(r.j.sent));
+  echo.ws.close(); await wait(300);
+  await api('/api/status', { method: 'POST', body: { tick: night } });
+  r = await api('/api/status', { method: 'POST', body: { tick: night + 20 * 60000 } });
+  ok(!r.j.sent.includes('echo'), 'no Echo notice at night', JSON.stringify(r.j.sent));
 }
 
 if (!LIGHT) {
