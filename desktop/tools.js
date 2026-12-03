@@ -412,6 +412,14 @@ TOOLS.organize_files = {
   run: (a, ctx) => ctx.organizer(a),
 };
 
+// his documents (docs.js, settings in main.js): which folders Jarvis reads; finding things in them is the brain's search_docs
+TOOLS.my_documents = {
+  description: 'Las carpetas de documentos que Jarvis lee (PDF, Word, Excel, PowerPoint) para responder sobre ellos desde la PC, el Echo o el celular. action: status (carpetas, cuántos archivos, cuáles no tienen texto), update (leer ahora lo nuevo), add_folder (folder), remove_folder (folder o index), exclude (word: no leer archivos o carpetas con esa palabra). Para buscar QUÉ dicen, usa search_docs.',
+  parameters: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'update', 'add_folder', 'remove_folder', 'exclude'] },
+    folder: { type: 'string' }, index: { type: 'integer' }, word: { type: 'string' } }, required: ['action'] },
+  run: (a, ctx) => ctx.docs(a),
+};
+
 // read-only PowerShell runs without asking; anything that changes the PC still asks
 const READONLY = /^(get-|test-|measure-|select-|sort-|where-|format-|resolve-|find-|compare-|convertto-|out-string|group-object|ipconfig|systeminfo|whoami|hostname|nvidia-smi|tasklist|ping|\[environment\]::get|dir\b|ls\b|cat\b|type\b|echo\b)/i;
 const readOnly = c => !/[>`]|\$\(|invoke-|iex\b|&|-(computername|session)\b|\b(remove|set|stop|start|new|clear|rename|move|copy|restart|disable|enable|format-volume)-/i.test(c)

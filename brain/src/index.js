@@ -75,6 +75,11 @@ const MIGRATIONS = [
   [ // 7: phones that receive notifications (Web Push subscriptions)
     `CREATE TABLE push (endpoint TEXT PRIMARY KEY, device TEXT, keys TEXT NOT NULL, created INTEGER NOT NULL, last_ok INTEGER)`,
   ],
+  [ // 8: his documents (sent by the PC): one row per file, its text in passages with their meaning vectors
+    `CREATE TABLE docs (path TEXT PRIMARY KEY, name TEXT NOT NULL, folder TEXT, mtime INTEGER NOT NULL, size INTEGER, pages INTEGER, chunks INTEGER NOT NULL DEFAULT 0, device TEXT, updated INTEGER NOT NULL)`,
+    `CREATE TABLE doc_chunks (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, page INTEGER, text TEXT NOT NULL, vec BLOB)`,
+    `CREATE INDEX doc_chunks_path ON doc_chunks(path)`,
+  ],
 ];
 const PUSH_SUBJECT = 'https://jarvis-brain.jorgelvl133.workers.dev'; // who sends (VAPID); never the user's email
 // deeper thinking (analysis, plans, images, voice) at low thinking effort: ~5 s. Measured Dec 2026: 3.5-flash ~30 s, flash-latest often 503.
@@ -94,6 +99,7 @@ const AGENT_STEPS = 20;     // tool rounds per question, at most (the PC chains 
 // a reply that says it already did something ("he creado", "listo, lo moví") — for catching made-up actions
 const CLAIMS_ACTION = /\b(he|ya|acabo de)\s+(\S+\s+)?\S+(ado|ido|ierto|echo|esto|ito|uelto)\b|^\s*(listo|hecho)\b|\b(lo|la|los|las) (mov[ií]|cre[eé]|orden[eé]|abr[ií]|guard[eé]|borr[eé]|cerr[eé]|puse|agregu[eé])(?![a-záéíóú])/i;
 const EMBED = 'gemini-embedding-001', EMBED_DIMS = 256;
+const DOC_EMBED_DAY = 600; // of the 1000 free embeddings a day: the other 400 keep memory and document search working for questions
 const SESSION_MS = 5 * 60000; // an agent conversation waiting for a device's tool results expires after this
 
 const CORS = {
@@ -218,6 +224,7 @@ export class Brain extends DurableObject {
         case '/api/nudges': return json(await this.nudgeTick(Number(body.at) || Date.now(), { dry: body.dry !== false }));
         case '/api/keys': return json(this.keysApi(req.method, body));
         case '/api/push': return json(await this.pushApi(req.method, body, device));
+        case '/api/docs': return json(this.docsApi(req.method, body, device));
         case '/api/export': return json(this.exportAll());
         case '/api/import': return json(this.importAll(body));
         case '/api/status':
@@ -542,9 +549,10 @@ export class Brain extends DurableObject {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${EMBED}:batchEmbedContents`, { method: 'POST', signal: ctl.signal,
         headers: { 'x-goog-api-key': this.env.GEMINI_KEY, 'Content-Type': 'application/json' },
         body: JSON.stringify({ requests: texts.map(text => ({ model: 'models/' + EMBED, content: { parts: [{ text: String(text).slice(0, 2000) }] }, taskType: task, outputDimensionality: EMBED_DIMS })) }) });
-      if (!r.ok) return null;
+      this.embedStatus = r.status;
+      if (!r.ok) { console.warn("embed", r.status, (await r.text()).slice(0, 300)); return null; }
       return ((await r.json()).embeddings || []).map(e => { const v = Float32Array.from(e.values || []), n = Math.hypot(...v) || 1; return v.map(x => x / n); });
-    } catch { return null; } finally { clearTimeout(t); }
+    } catch { this.embedStatus = 0; return null; } finally { clearTimeout(t); }
   }
 
   /** Vectors for memories that have none (or changed since): up to 100 per call, after answering. */
@@ -614,6 +622,7 @@ export class Brain extends DurableObject {
       cal && cal.length ? 'Su Google Calendar (hoy y mañana): ' + cal.slice(0, 12).map(e => `${e.title} (${new Date(e.start).toLocaleString('es-PE', { timeZone: tz, weekday: 'short', ...(!e.allDay && { hour: 'numeric', minute: '2-digit' }) })}${e.location ? ', ' + e.location : ''})`).join('; ') + '.' : '',
       this.activityLine(tz),
       this.statsLine(),
+      this.docsLine(),
       typeof s.persona === 'string' ? s.persona : '',
       extra,
     ].filter(Boolean).join('\n');
@@ -708,8 +717,89 @@ export class Brain extends DurableObject {
       }
       case 'ask_pc': return { ...this.pcAsk({ text: args.request }, device), nota: 'la PC responderá por su cuenta cuando termine' };
       case 'weather': return { clima: await this.weather() };
+      case 'search_docs': return this.searchDocs(args);
     }
     return { ok: false, error: 'herramienta desconocida: ' + name };
+  }
+
+  /* ---------------- documents: his files' text, found by meaning ---------------- */
+
+  docCount() { return this.sql.exec(`SELECT count(*) AS n FROM docs`).one().n; }
+  docsLine() {
+    const n = this.docCount();
+    return n ? `Tienes leídos ${n} documentos suyos (universidad, normativas, planos): si pregunta algo que podría estar en ellos, usa search_docs.` : '';
+  }
+
+  /** GET: the file list (the PC compares it with its disk). POST {path, name, mtime, chunks:[{page, text}]} replaces a
+   *  file's passages; POST {path, deleted:true} forgets it. Meaning vectors are made afterwards (embedDocs). */
+  docsApi(method, body, device) {
+    if (method === 'GET') {
+      const files = this.sql.exec(`SELECT path, name, folder, mtime, pages, chunks, updated FROM docs ORDER BY name`).toArray();
+      const c = this.sql.exec(`SELECT count(*) AS n, coalesce(sum(vec IS NULL), 0) AS todo FROM doc_chunks`).one();
+      return { files, chunks: c.n, pending: c.todo };
+    }
+    const path = String(body.path || '').slice(0, 600);
+    if (!path) throw Object.assign(new Error('path required'), { status: 400 });
+    this.sql.exec(`DELETE FROM doc_chunks WHERE path = ?`, path);
+    this.docVecs = null;
+    if (body.deleted) { this.sql.exec(`DELETE FROM docs WHERE path = ?`, path); return { ok: true }; }
+    const chunks = (Array.isArray(body.chunks) ? body.chunks : []).slice(0, 3000)
+      .map(c => ({ page: Math.floor(Number(c && c.page)) || 0, text: String((c && c.text) || '').slice(0, 3000) })).filter(c => c.text.trim());
+    for (const c of chunks) this.sql.exec(`INSERT INTO doc_chunks (path, page, text) VALUES (?, ?, ?)`, path, c.page, c.text);
+    this.sql.exec(`INSERT INTO docs (path, name, folder, mtime, size, pages, chunks, device, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET name = excluded.name, folder = excluded.folder, mtime = excluded.mtime, size = excluded.size,
+      pages = excluded.pages, chunks = excluded.chunks, device = excluded.device, updated = excluded.updated`,
+      path, String(body.name || path.split(/[\\/]/).pop()).slice(0, 300), String(body.folder || '').slice(0, 600), Math.floor(Number(body.mtime)) || 0,
+      Math.floor(Number(body.size)) || 0, Math.floor(Number(body.pages)) || 0, chunks.length, device, Date.now());
+    this.later(this.embedDocs());
+    return { ok: true, chunks: chunks.length };
+  }
+
+  /** Meaning vectors for passages that have none, 50 per call. The free tier allows 1000 embeddings a day (each passage
+   *  counts, reset at midnight in California): documents take at most DOC_EMBED_DAY, the rest stays for questions. */
+  async embedDocs() {
+    if (this.docEmbedding) return; this.docEmbedding = true;
+    try {
+      for (let round = 0; round < 40; round++) {
+        const day = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }), [d, n] = String(this.getMeta('docEmb') || '').split('|');
+        const used = d === day ? Number(n) || 0 : 0, room = Math.min(50, DOC_EMBED_DAY - used);
+        if (room <= 0) { this.docsWait = 0; return; } // the rest tomorrow (the 5-minute alarm looks again)
+        const rows = this.sql.exec(`SELECT c.id, c.text, d.name FROM doc_chunks c JOIN docs d ON d.path = c.path WHERE c.vec IS NULL LIMIT ?`, room).toArray();
+        if (!rows.length) { this.docsWait = 0; return; }
+        const vs = await this.embed(rows.map(r => r.name + '\n' + r.text), 'RETRIEVAL_DOCUMENT');
+        // over a quota (429): the 5-minute alarm tries again; a timeout or hiccup: again in a minute
+        if (!vs || vs.length !== rows.length) { this.docsWait = this.embedStatus === 429 ? 0 : Date.now(); if (this.docsWait) this.armAt(Date.now() + 70000); return; }
+        rows.forEach((r, i) => this.sql.exec(`UPDATE doc_chunks SET vec = ? WHERE id = ?`, vs[i].buffer, r.id));
+        this.setMeta('docEmb', `${day}|${used + rows.length}`);
+        this.docVecs = null;
+      }
+    } finally { this.docEmbedding = false; }
+  }
+
+  /** The passages closest to the question (meaning, plus shared words), each with its file and page. */
+  async searchDocs(args = {}) {
+    const q = String(args.query || args.text || '').trim().slice(0, 500), file = fold(args.archivo || '').trim();
+    if (!q) return { ok: false, error: 'falta qué buscar' };
+    if (!this.docCount()) return { ok: false, error: 'todavía no hay documentos leídos: la PC los manda cuando está prendida' };
+    const qv = (await this.embed([q], 'RETRIEVAL_QUERY') || [])[0], qw = words(q), score = new Map();
+    if (qv) {
+      this.docVecs ||= this.sql.exec(`SELECT c.id, d.name, c.vec FROM doc_chunks c JOIN docs d ON d.path = c.path WHERE c.vec IS NOT NULL`).toArray()
+        .map(r => ({ id: r.id, name: fold(r.name), v: new Float32Array(r.vec) }));
+      const near = this.docVecs.filter(x => !file || x.name.includes(file)).map(x => { let c = 0; for (let i = 0; i < qv.length; i++) c += qv[i] * x.v[i]; return [x.id, c]; });
+      for (const [id, c] of near.sort((a, b) => b[1] - a[1]).slice(0, 24)) score.set(id, c * 10);
+    }
+    // shared words: the way in when Gemini is slow, and for exact names or codes ("IS.010", "A-03")
+    for (const w of [...qw].sort((a, b) => b.length - a.length).slice(0, 3).map(w => w.slice(0, 5))) // a stem: LIKE ignores accents only in ASCII ("dotac" finds "dotación")
+      for (const r of this.sql.exec(`SELECT c.id FROM doc_chunks c JOIN docs d ON d.path = c.path WHERE (c.text LIKE ? OR d.name LIKE ?) AND d.name LIKE ? LIMIT 40`, `%${w}%`, `%${w}%`, `%${file}%`).toArray())
+        if (!score.has(r.id)) score.set(r.id, 0);
+    if (!score.size) return { ok: true, pasajes: [], nota: 'no encontré nada parecido en sus documentos' };
+    const ids = [...score.keys()];
+    const rows = this.sql.exec(`SELECT c.id, c.page, c.text, d.name, d.folder FROM doc_chunks c JOIN docs d ON d.path = c.path WHERE c.id IN (${ids.map(() => '?').join(',')})`, ...ids).toArray();
+    const ranked = rows.map(r => { const t = fold(r.name + ' ' + r.text); return { r, s: score.get(r.id) + qw.filter(w => t.includes(w)).length * .6 }; })
+      .sort((a, b) => b.s - a.s).slice(0, 6);
+    const pending = this.sql.exec(`SELECT count(*) AS n FROM doc_chunks WHERE vec IS NULL`).one().n;
+    return { ok: true, pasajes: ranked.map(({ r }) => ({ archivo: r.name, carpeta: r.folder, ...(r.page && { pagina: r.page }), texto: r.text })),
+             ...(pending && { nota: `todavía estoy leyendo ${pending} pasajes; la búsqueda mejora en unos minutos` }) };
   }
 
   /* ---------------- agent: Jarvis acting on a device ---------------- */
@@ -724,7 +814,7 @@ export class Brain extends DurableObject {
     if (body.session) {
       s = this.sessions.get(String(body.session));
       if (!s) throw Object.assign(new Error('session expired'), { status: 410 });
-      const parts = [];
+      const parts = s.pending || []; s.pending = null; // search_docs answers already found here
       for (const r of (Array.isArray(body.results) ? body.results : []).slice(0, 10)) {
         parts.push({ functionResponse: { name: String(r.name || ''), response: toolResponse(r && r.response) } });
         if (r && r.image) parts.push({ inlineData: { mimeType: r.imageType || 'image/jpeg', data: String(r.image) } });
@@ -739,6 +829,7 @@ export class Brain extends DurableObject {
       if (body.audio) parts.push({ inlineData: { mimeType: body.audioType || 'audio/wav', data: String(body.audio) } });
       if (!parts.length) throw Object.assign(new Error('text, image or audio required'), { status: 400 });
       const tools = Array.isArray(body.tools) ? body.tools.slice(0, 64) : [];
+      if (tools.length && this.docCount() && !tools.some(t => t && t.name === SEARCH_DOCS.name)) tools.push(SEARCH_DOCS); // his documents, from any device
       s = { id: crypto.randomUUID(), text: text || (body.audio ? '🎤 (mensaje de voz)' : '🖼️ (imagen)'), tools, steps: 0,
             // on the PC the model plans multi-step work (look, click, type, check): the thinking model, with the fast one as fallback
             models: body.image || body.audio || smart(text) || (device.startsWith('pc') && tools.length) ? MODELS_SMART : MODELS,
@@ -753,6 +844,16 @@ export class Brain extends DurableObject {
     if (!out.calls.length && s.steps === 1 && s.tools.length && CLAIMS_ACTION.test(out.text)) {
       console.warn('agent: claimed an action without a tool, retrying', out.model, out.text.slice(0, 120));
       out = await this.gemini(s.sys, s.contents, s.tools, s.models, null, 'ANY').catch(() => out);
+    }
+    // search_docs runs here in the brain; only the device's own tools go back to the device
+    for (let i = 0; i < 3 && out.calls.some(c => c.name === SEARCH_DOCS.name); i++) {
+      s.contents.push(out.content);
+      const mine = [];
+      for (const c of out.calls.filter(c => c.name === SEARCH_DOCS.name)) mine.push({ functionResponse: { name: c.name, response: toolResponse(await this.searchDocs(c.args)) } });
+      const rest = out.calls.filter(c => c.name !== SEARCH_DOCS.name);
+      if (rest.length) { s.pending = mine; return { session: s.id, calls: rest }; }
+      s.contents.push({ role: 'user', parts: mine });
+      out = await this.gemini(s.sys, s.contents, s.tools, s.models);
     }
     if (out.calls.length) { s.contents.push(out.content); return { session: s.id, calls: out.calls }; }
     this.sessions.delete(s.id);
@@ -970,6 +1071,7 @@ export class Brain extends DurableObject {
     try { await this.nudgeTick(); } catch (e) { console.error('nudge', e && e.stack || e); }
     try { this.healthTick(); } catch (e) { console.error('health', e && e.stack || e); }
     try { await this.remindTick(); } catch (e) { console.error('remind', e && e.stack || e); }
+    try { await this.embedDocs(); } catch (e) { console.error('docs', e && e.stack || e); }
     await this.ctx.storage.setAlarm(this.nextWake());
   }
   ensureAlarm() {
@@ -1183,7 +1285,7 @@ export class Brain extends DurableObject {
   /** The next wake of the 5-minute check, earlier if a reminder is due before it. */
   nextWake(now = Date.now()) {
     const r = this.sql.exec(`SELECT min(at) AS t FROM schedule WHERE deleted = 0 AND kind IN ('reminder', 'timer') AND at > ?`, now + 15000).one().t;
-    return Math.min(now + NUDGE_EVERY, r || Infinity);
+    return Math.min(now + NUDGE_EVERY, r || Infinity, this.docsWait ? now + 70000 : Infinity); // documents waiting for the per-minute quota
   }
   armAt(t) { this.later(this.ctx.storage.getAlarm().then(cur => (!cur || t < cur) && this.ctx.storage.setAlarm(t))); }
 
@@ -1240,6 +1342,8 @@ export class Brain extends DurableObject {
 
 // What Jarvis can do by itself in the cloud (phone, Siri, web): see Brain.brainTool
 const str = d => ({ type: 'string', description: d });
+const SEARCH_DOCS = { name: 'search_docs', description: 'Busca en SUS documentos (los PDF, Word, Excel y PowerPoint de sus carpetas de la PC: trabajos de la universidad, normativas, planos, tesis). Úsalo cuando pregunte qué dice un documento suyo o por un dato que podría estar en sus archivos. Devuelve los pasajes más parecidos, con archivo y página: responde con eso y di de qué archivo sale.',
+  parameters: { type: 'object', properties: { query: str('qué buscar, con sus palabras clave'), archivo: str('opcional: parte del nombre del archivo, si lo menciona') }, required: ['query'] } };
 const BRAIN_TOOLS = [
   { name: 'add_task', description: 'Anota una tarea pendiente.', parameters: { type: 'object', properties: { text: str('la tarea') }, required: ['text'] } },
   { name: 'complete_task', description: 'Marca como hecha la tarea pendiente que más se parezca.', parameters: { type: 'object', properties: { text: str('la tarea, en sus palabras') }, required: ['text'] } },
@@ -1253,6 +1357,7 @@ const BRAIN_TOOLS = [
     parameters: { type: 'object', properties: { action: { type: 'string', enum: ['on', 'shutdown', 'sleep', 'lock', 'restart', 'cancel'] } }, required: ['action'] } },
   { name: 'ask_pc', description: 'Pide a su PC que haga algo en ella (abrir un programa o archivo, buscar o mover archivos...). La PC lo hace y responde después.', parameters: { type: 'object', properties: { request: str('el pedido, completo') }, required: ['request'] } },
   { name: 'weather', description: 'El clima de su ciudad: ahora, hoy y mañana.' },
+  SEARCH_DOCS,
 ];
 
 const AGENT_RULES = [

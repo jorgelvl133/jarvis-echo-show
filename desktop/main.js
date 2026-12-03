@@ -9,6 +9,7 @@ const { EnergyMeter } = require('./energy');
 const organizer = require('./organizer');
 const backup = require('./backup');
 const actlog = require('./actlog');
+const docs = require('./docs');
 
 const BRAIN = 'https://jarvis-brain.jorgelvl133.workers.dev';
 const DEVICE = 'pc-' + os.hostname().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
@@ -205,6 +206,59 @@ function organizerApi(a = {}) {
   }
 }
 
+/* ---------- your documents, readable by Jarvis from any device (docs.js); re-read every few hours, only what changed ---------- */
+// the same object every time: a run in progress keeps a reference to it and saves into it at the end
+const docsCfg = () => {
+  const d = settings.docs ||= {};
+  for (const [k, v] of Object.entries({ folders: [], exclude: ['notas txt', 'portable', 'crack'], everyHours: 6, last: 0, result: null })) if (d[k] === undefined) d[k] = v;
+  return d;
+};
+let docsRun = null, docsProgress = null;
+function docsState() { const d = docsCfg(); return { folders: d.folders, exclude: d.exclude, last: d.last, result: d.result, running: !!docsRun, progress: docsProgress }; }
+function runDocs(auto) {
+  if (docsRun) return docsRun;
+  const d = docsCfg();
+  docsRun = docs.sync({ folders: d.folders, exclude: d.exclude, api, onProgress: p => { docsProgress = p; send('docs', docsState()); } })
+    .then(r => {
+      d.last = Date.now(); d.result = { ...r, noText: r.noText.slice(0, 30), errors: r.errors.slice(0, 10) }; saveSettings();
+      if (auto && (r.sent || r.removed)) log.add({ from: 'automático', tool: 'my_documents', args: { action: 'update', leidos: r.sent, quitados: r.removed }, ok: !r.errors.length });
+      return r;
+    })
+    .finally(() => { docsRun = null; docsProgress = null; send('docs', docsState()); });
+  send('docs', docsState());
+  return docsRun;
+}
+function docsDue() { const d = docsCfg(); if (KEY && d.folders.length && Date.now() - d.last >= d.everyHours * 3600e3 - 600e3) runDocs(true).catch(e => console.warn('docs', e.message)); }
+/** One entry point for the dashboard and for Jarvis's my_documents tool. */
+async function docsApi(a = {}) {
+  const d = docsCfg(), changed = () => { saveSettings(); send('docs', docsState()); };
+  switch (a.action) {
+    case 'update': { const r = await runDocs(false); return { ok: true, archivos: r.files, leidosAhora: r.sent, pasajes: r.chunks, quitados: r.removed, sinTexto: r.noText.slice(0, 10), errores: r.errors.slice(0, 5) }; }
+    case 'add_folder': {
+      const f = organizer.resolveDir(a.folder);
+      try { if (!fs.statSync(f).isDirectory()) throw 0; } catch { return { ok: false, error: 'no existe esa carpeta: ' + f }; }
+      if (!d.folders.some(x => x.toLowerCase() === f.toLowerCase())) d.folders.push(f);
+      changed(); runDocs(false).catch(() => {}); return { ok: true, carpetas: d.folders, nota: 'la estoy leyendo ahora' };
+    }
+    case 'remove_folder': {
+      const q = String(a.folder || '').toLowerCase(), i = Number.isInteger(a.index) ? a.index : d.folders.findIndex(x => x.toLowerCase().includes(q));
+      if (!q && !Number.isInteger(a.index) || i < 0 || i >= d.folders.length) return { ok: false, error: 'no tengo esa carpeta', carpetas: d.folders };
+      const [x] = d.folders.splice(i, 1); changed(); runDocs(false).catch(() => {}); return { ok: true, quitada: x, nota: 'olvido sus documentos' };
+    }
+    case 'exclude': if (a.word) d.exclude.push(String(a.word).toLowerCase()); changed(); runDocs(false).catch(() => {}); return { ok: true, excluir: d.exclude };
+    case 'save':
+      d.folders = [].concat(a.folders || d.folders).map(String).filter(Boolean).slice(0, 40);
+      d.exclude = [].concat(a.exclude || d.exclude).map(s => String(s).trim().toLowerCase()).filter(Boolean).slice(0, 60);
+      changed(); return docsState();
+    default: {
+      const b = await api('/api/docs').catch(() => null);
+      return { ok: true, carpetas: d.folders, excluir: d.exclude, ultimaVez: d.last ? new Date(d.last).toLocaleString('es-PE') : 'nunca', leyendoAhora: !!docsRun,
+        ...(b && { archivos: b.files.length, pasajes: b.chunks, pendientesDeVectorizar: b.pending, lista: b.files.slice(0, 60).map(f => f.name) }),
+        sinTexto: (d.result && d.result.noText) || [] };
+    }
+  }
+}
+
 /* ---------- this PC's network card, so the Echo can wake it (Wake-on-LAN) ---------- */
 function pickNic() {
   const all = Object.entries(os.networkInterfaces()).flatMap(([name, list]) => list.map(x => ({ name, ...x })))
@@ -221,7 +275,7 @@ function reportNetwork() {
 }
 
 const ctx = {
-  device: DEVICE, api, id: newId, focus: focusApi, organizer: organizerApi,
+  device: DEVICE, api, id: newId, focus: focusApi, organizer: organizerApi, docs: docsApi,
   sync: (table, row) => api('/api/sync', { changes: { [table]: [{ ...row, updated: Date.now() }] } }),
   async confirm(title, detail) {
     const shown = panelOpen() && panel.isVisible(); if (shown) panel.focus();
@@ -236,7 +290,8 @@ const LABELS = { open_app: 'Abriendo programa', open_path: 'Abriendo', open_url:
   power: 'Energía de la PC', get_analytics: 'Revisando tu analítica', set_goal: 'Fijando meta', start_focus: 'Modo enfoque',
   list_folder: 'Revisando carpeta', read_file: 'Leyendo archivo', write_file: 'Escribiendo archivo', move_files: 'Moviendo archivos', delete_files: 'A la Papelera',
   make_folder: 'Creando carpeta', press_keys: 'Teclado', type_text: 'Escribiendo', mouse: 'Mouse', window: 'Ventana', set_volume: 'Volumen',
-  open_settings: 'Configuración', kill_process: 'Cerrando programa', web_search: 'Buscando en internet', organize_files: 'Ordenando archivos' };
+  open_settings: 'Configuración', kill_process: 'Cerrando programa', web_search: 'Buscando en internet', organize_files: 'Ordenando archivos',
+  my_documents: 'Leyendo tus documentos' };
 
 let busy = false;
 async function ask({ text = '', audio = null, withScreen = false, from = 'pc' }) {
@@ -333,6 +388,7 @@ let meter = null;
 function onPaired() {
   send('state', state()); connect(); tracker.setPaused(settings.paused); tracker.start(); reportNetwork(); setInterval(reportNetwork, 30 * 60000);
   setTimeout(backupDue, 120000); setInterval(backupDue, 6 * 3600e3); // once a day; checked every 6 h in case the PC stays on
+  setTimeout(docsDue, 180000); setInterval(docsDue, 3600e3); // documents: 3 min after start, then whenever they're older than everyHours
   if (!meter) { meter = new EnergyMeter({ send: body => api('/api/energy', body), idleState: s => powerMonitor.getSystemIdleState(s), config: settings.energy || {} }); meter.start(); }
 }
 
@@ -358,6 +414,7 @@ ipcMain.handle('energy', () => meter ? meter.state() : null);
 ipcMain.handle('actlog', () => log.recent(150).map(e => ({ ...e, label: LABELS[e.tool] || e.tool })));
 ipcMain.on('actlog-open', () => { fs.mkdirSync(log.dir, { recursive: true }); shell.openPath(log.dir); });
 ipcMain.handle('organizer', (_e, a) => a && a.action ? organizerApi(a) : orgState());
+ipcMain.handle('docs', (_e, a) => a && a.action ? docsApi(a) : docsState());
 ipcMain.handle('pick-folder', async () => { const r = await dialog.showOpenDialog(dash || null, { properties: ['openDirectory', 'createDirectory'], title: 'Elige la carpeta' }); return r.canceled ? null : r.filePaths[0]; });
 ipcMain.on('dash-hide', () => dash && dash.close());
 ipcMain.on('dash-min', () => dash && dash.minimize());

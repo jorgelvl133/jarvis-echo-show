@@ -204,6 +204,14 @@ table.t th{color:var(--muted);font-weight:500}
       <button class="btn nd" id="oRun">Ordenar ahora</button></div>
     <div id="oList" class="o-list" hidden></div>
   </section>
+
+  <section class="card" style="grid-column:span 12" id="docs">
+    <h2>Mis documentos: Jarvis los lee para responderte desde la PC, el Echo o el celular<span class="sp"></span><span id="dState" class="s" style="font-weight:400"></span></h2>
+    <div class="asks" id="dFolders"></div>
+    <div class="o-foot"><span class="s">No leer lo que tenga:</span><input class="txt nd" id="dEx" placeholder="banco, dni…" title="Palabras separadas por coma; además nunca lee bancos, DNI, visas ni contraseñas">
+      <button class="btn ghost nd" id="dAdd">+ Carpeta</button><button class="btn nd" id="dRun">Leer ahora</button></div>
+    <div id="dList" class="o-list" hidden></div>
+  </section>
 </main>
 </div>
 <div id="tip"></div>
@@ -497,6 +505,27 @@ $('#oPrev').onclick = async () => { const r = await jarvis.organizer({ action: '
 $('#oRun').onclick = async () => { $('#oRun').disabled = true; const r = await jarvis.organizer({ action: 'run' }); $('#oRun').disabled = false; showList(r.ejemplos.concat(r.movidos > r.ejemplos.length ? [`…y ${r.movidos - r.ejemplos.length} más`] : [])); toast(r.movidos ? `Ordené ${r.movidos} archivos` : 'Todo estaba en orden'); };
 $('#oUndo').onclick = async () => { const r = await jarvis.organizer({ action: 'undo' }); showList([]); toast(`Devolví ${r.devueltos} archivos a su sitio`); };
 jarvis.on('organizer', s => { O = s; paintOrg(); });
+
+/* ---------- my documents: folders Jarvis reads (the text goes to your brain, found by meaning) ---------- */
+let D = null;
+function paintDocs() {
+  $('#dFolders').innerHTML = D.folders.map((f, i) => `<button class="chip nd" data-i="${i}" title="Quitar esta carpeta">${IC.dir.replace('<svg', '<svg style="width:12px;height:12px;vertical-align:-2px;margin-right:4px;fill:none;stroke:currentColor;stroke-width:2"')}${esc(f)}  ×</button>`).join('')
+    || '<div class="empty">Ninguna carpeta todavía: agrega las de la universidad, normativas o tu tesis.</div>';
+  if (document.activeElement !== $('#dEx')) $('#dEx').value = D.exclude.join(', ');
+  const r = D.result, p = D.progress;
+  $('#dState').textContent = D.running ? (p && p.total ? `Leyendo ${p.done + 1} de ${p.total}: ${p.file}` : 'Revisando carpetas…')
+    : r ? `${r.files} archivos · leído ${ago(D.last)}${r.noText.length ? ` · ${r.noText.length} sin texto (escaneados)` : ''}` : 'Aún no ha leído nada.';
+  $('#dRun').disabled = D.running;
+  const lines = r && !D.running ? [...r.noText.map(n => 'Sin texto (escaneado, no se puede leer): ' + n), ...r.errors.map(e => 'No pude leer: ' + e)] : [];
+  $('#dList').hidden = !lines.length; $('#dList').innerHTML = lines.map(l => `<div>${esc(l)}</div>`).join('');
+}
+const saveDocs = async patch => { D = await jarvis.docs({ action: 'save', ...patch }); paintDocs(); };
+$('#dFolders').onclick = e => { const b = e.target.closest('[data-i]'); if (b) saveDocs({ folders: D.folders.filter((_, i) => i !== +b.dataset.i) }); };
+$('#dAdd').onclick = async () => { const f = await jarvis.pickFolder(); if (f) { await jarvis.docs({ action: 'add_folder', folder: f }); toast('Leyendo la carpeta nueva…'); } };
+$('#dEx').onchange = () => saveDocs({ exclude: $('#dEx').value.split(',') });
+$('#dRun').onclick = async () => { $('#dRun').disabled = true; const r = await jarvis.docs({ action: 'update' }).catch(e => ({ error: e.message })); toast(r.error ? 'No pude: ' + r.error : r.leidosAhora ? `Leí ${r.leidosAhora} archivos nuevos o cambiados` : 'Todo estaba al día'); };
+jarvis.on('docs', s => { D = s; paintDocs(); });
+jarvis.docs().then(s => { D = s; paintDocs(); });
 jarvis.organizer().then(s => { O = s; paintOrg(); });
 
 /* ---------- power ---------- */

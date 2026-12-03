@@ -34,7 +34,7 @@ ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-
 r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
 ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
 r = await api('/api/stats');
-ok(r.status === 200 && r.j.schema === 7, 'stats + schema', JSON.stringify(r.j));
+ok(r.status === 200 && r.j.schema === 8, 'stats + schema', JSON.stringify(r.j));
 const ws = await socket('pc-test');
 ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
 let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
@@ -132,7 +132,7 @@ if (!LIGHT) {
   // --- backups: export, import (nothing lost, nothing duplicated), status
   r = await api('/api/export');
   const dump = r.j;
-  ok(r.status === 200 && dump.app === 'jarvis-brain' && dump.schema === 7 && dump.tables.tasks.length && dump.tables.messages.length
+  ok(r.status === 200 && dump.app === 'jarvis-brain' && dump.schema === 8 && dump.tables.tasks.length && dump.tables.messages.length
     && !dump.tables.emb && !dump.tables.meta.some(m => m.k === 'pair'), 'export', Object.keys(dump.tables || {}).join());
   ok(dump.tables.keys.every(k => k.hash.length === 64), 'export keeps key hashes only');
   ok((await api('/api/import', { method: 'POST', body: { tables: {} } })).status === 400, 'import of a non-backup -> 400');
@@ -361,6 +361,27 @@ if (!LIGHT) {
 } else {
   r = await api('/api/nudges', { method: 'POST', body: { dry: true } });
   ok(r.status === 200 && Array.isArray(r.j.candidates), 'notices dry run', JSON.stringify(r.j));
+}
+
+// --- documents: the PC sends a file's passages, Jarvis finds them from any device
+if (!LIGHT) {
+  const doc = 'C:\\prueba\\' + uid('memoria') + '.pdf';
+  r = await api('/api/docs', { method: 'POST', device: 'pc-test', body: { path: doc, name: 'Memoria descriptiva prueba.pdf', mtime: 1, pages: 2,
+    chunks: [{ page: 1, text: 'El terreno del proyecto Borde Lomas tiene 4 200 m2 y una pendiente de 18 por ciento hacia el sur.' },
+             { page: 2, text: 'La zonificación ubica el comedor comunal junto al ingreso, con luz de la mañana.' }] } });
+  ok(r.j && r.j.ok && r.j.chunks === 2, 'docs: file stored', JSON.stringify(r.j));
+  r = await api('/api/docs');
+  ok(r.j.files.some(f => f.path === doc && f.chunks === 2 && f.mtime === 1), 'docs: listed for the PC to compare');
+  let found = null;
+  for (let i = 0; i < 4; i++) {
+    await wait(1500);
+    const a = await api('/api/ask', { method: 'POST', device: 'echo-test', body: { text: '¿Qué pendiente tiene el terreno de Borde Lomas según mi memoria descriptiva?' } });
+    found = a.j; if (/18/.test(a.j.reply || '')) break;
+  }
+  ok(/18/.test((found && found.reply) || ''), 'docs: ask finds the passage', JSON.stringify(found).slice(0, 300));
+  r = await api('/api/docs', { method: 'POST', device: 'pc-test', body: { path: doc, deleted: true } });
+  ok(r.j.ok && !(await api('/api/docs')).j.files.some(f => f.path === doc), 'docs: deleted file forgotten');
+  ok((await api('/api/docs', { method: 'POST', body: {} })).status === 400, 'docs: no path -> 400');
 }
 
 // --- ask: real Gemini call that must use the memory

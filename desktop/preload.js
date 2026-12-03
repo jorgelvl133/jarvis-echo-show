@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   focus: a => ipcRenderer.invoke('focus', a),
   energy: () => ipcRenderer.invoke('energy'),
   organizer: a => ipcRenderer.invoke('organizer', a),
+  docs: a => ipcRenderer.invoke('docs', a),
   actlog: () => ipcRenderer.invoke('actlog'),
   actlogOpen: () => ipcRenderer.send('actlog-open'),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
@@ -24,5 +25,5 @@ contextBridge.exposeInMainWorld('jarvis', {
   dashHide: () => ipcRenderer.send('dash-hide'),
   dashMin: () => ipcRenderer.send('dash-min'),
   chat: t => ipcRenderer.send('chat', t),
-  on: (ch, fn) => { const ok = ['mood', 'tool', 'state', 'say', 'focus-input', 'voice-start', 'history-changed', 'power', 'focus', 'data-changed', 'chat', 'organizer']; if (ok.includes(ch)) ipcRenderer.on(ch, (_e, d) => fn(d)); },
+  on: (ch, fn) => { const ok = ['mood', 'tool', 'state', 'say', 'focus-input', 'voice-start', 'history-changed', 'power', 'focus', 'data-changed', 'chat', 'organizer', 'docs']; if (ok.includes(ch)) ipcRenderer.on(ch, (_e, d) => fn(d)); },
 });
