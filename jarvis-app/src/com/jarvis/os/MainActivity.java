@@ -288,16 +288,28 @@ public class MainActivity extends Activity {
 
     /* ---------------- voice out: Android TTS ---------------- */
 
+    private static final String GOOGLE_TTS = "com.google.android.tts";
+    private String ttsEngine;
+
     private void startTts() {
         // With no default engine set, Android only auto-picks *system* engines, so name an installed one explicitly.
-        String engine = null;
+        // The saved choice wins; otherwise Google's (natural Latin American voices), else whatever is installed.
+        String want = getSharedPreferences("voice", 0).getString("engine", GOOGLE_TTS), engine = null;
         java.util.List<android.content.pm.ResolveInfo> found = getPackageManager().queryIntentServices(
             new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0);
-        if (!found.isEmpty()) engine = found.get(0).serviceInfo.packageName;
+        for (android.content.pm.ResolveInfo r : found)
+            if (engine == null || r.serviceInfo.packageName.equals(want)) engine = r.serviceInfo.packageName;
+        ttsEngine = engine;
         tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
             public void onInit(int status) {
                 ttsReady = status == TextToSpeech.SUCCESS;
-                if (ttsReady) tts.setLanguage(new Locale("es", "MX"));
+                if (ttsReady) {
+                    tts.setLanguage(GOOGLE_TTS.equals(ttsEngine) ? new Locale("es", "US") : new Locale("es", "MX"));
+                    // default: the deepest natural Latin American male voice (measured ~146 Hz; esf ~154 Hz, sfb/esc are female)
+                    String name = getSharedPreferences("voice", 0).getString("voice", GOOGLE_TTS.equals(ttsEngine) ? "es-us-x-esd-local" : null);
+                    android.speech.tts.Voice v = findVoice(name);
+                    if (v != null) tts.setVoice(v);
+                }
                 js("jarvisVoice.tts(" + ttsReady + ")");
             }
         }, engine);
@@ -306,6 +318,12 @@ public class MainActivity extends Activity {
             public void onDone(String id) { if (id.startsWith("last")) spoken(); }
             public void onError(String id) { spoken(); }
         });
+    }
+
+    private android.speech.tts.Voice findVoice(String name) {
+        if (name == null || tts == null) return null;
+        try { for (android.speech.tts.Voice v : tts.getVoices()) if (v.getName().equals(name)) return v; } catch (Exception e) { }
+        return null;
     }
 
     private void spoken() {
@@ -353,6 +371,57 @@ public class MainActivity extends Activity {
                 }
             });
             return true;
+        }
+
+        /** {engine, engines:[pkg], current, voices:[{name, locale, local, net}]}: Spanish voices of the engine in use. */
+        @JavascriptInterface
+        public String voices() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("engine", ttsEngine);
+                JSONArray es = new JSONArray(), engines = new JSONArray();
+                for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0))
+                    engines.put(r.serviceInfo.packageName);
+                o.put("engines", engines);
+                if (ttsReady) {
+                    android.speech.tts.Voice cur = tts.getVoice();
+                    o.put("current", cur == null ? null : cur.getName());
+                    for (android.speech.tts.Voice v : tts.getVoices()) {
+                        if (!"spa".equals(v.getLocale().getISO3Language())) continue;
+                        es.put(new JSONObject().put("name", v.getName()).put("locale", v.getLocale().toString())
+                            .put("local", !v.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) && !v.isNetworkConnectionRequired())
+                            .put("net", v.isNetworkConnectionRequired()));
+                    }
+                }
+                o.put("voices", es);
+            } catch (Exception e) { }
+            return o.toString();
+        }
+
+        /** Use this engine (package) and voice from now on; saved, so it survives restarts. Empty voice = engine default. */
+        @JavascriptInterface
+        public void setVoice(final String engine, final String name) {
+            getSharedPreferences("voice", 0).edit().putString("engine", engine).putString("voice", name).commit();
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    if (engine.equals(ttsEngine) && ttsReady) {
+                        android.speech.tts.Voice v = findVoice(name);
+                        if (v != null) tts.setVoice(v); else tts.setLanguage(new Locale("es", GOOGLE_TTS.equals(ttsEngine) ? "US" : "MX"));
+                    } else { ttsReady = false; if (tts != null) tts.shutdown(); startTts(); }
+                }
+            });
+        }
+
+        /** Renders text with a voice to a WAV in the app's files (to compare voices without hearing them). Returns the path. */
+        @JavascriptInterface
+        public String sample(String name, String text) {
+            if (!ttsReady) return "";
+            android.speech.tts.Voice before = tts.getVoice(), v = findVoice(name);
+            if (v != null) tts.setVoice(v);
+            File f = new File(getExternalFilesDir(null), "voz-" + name.replaceAll("[^\\w-]", "_") + ".wav");
+            tts.synthesizeToFile(text, null, f, "sample:" + name);
+            if (before != null) tts.setVoice(before); // the request already copied its voice when queued
+            return f.getAbsolutePath();
         }
 
         @JavascriptInterface

@@ -1,7 +1,7 @@
 {
   "name": "jarvis-desktop",
   "productName": "Jarvis",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Jarvis en tu PC: su cara siempre a mano, sabe en qué trabajas y actúa en tu computadora.",
   "main": "main.js",
   "private": true,
@@ -27,6 +27,7 @@
       "tracker.js",
       "energy.js",
       "organizer.js",
+      "actlog.js",
       "backup.js",
       "renderer/**",
       "assets/**"

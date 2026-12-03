@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('jarvis', {
   focus: a => ipcRenderer.invoke('focus', a),
   energy: () => ipcRenderer.invoke('energy'),
   organizer: a => ipcRenderer.invoke('organizer', a),
+  actlog: () => ipcRenderer.invoke('actlog'),
+  actlogOpen: () => ipcRenderer.send('actlog-open'),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   openDashboard: () => ipcRenderer.send('open-dashboard'),
   dashHide: () => ipcRenderer.send('dash-hide'),

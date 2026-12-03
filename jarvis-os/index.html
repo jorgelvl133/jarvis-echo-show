@@ -1121,6 +1121,16 @@ function weatherReply(w, tomorrow){
 
 /* ======================= PIPELINE ======================= */
 let runId = 0;
+// Google's Latin American voices on the Echo: the first two are male (measured ~146 and ~154 Hz), the last two female
+const VOICES = ['es-us-x-esd-local', 'es-us-x-esf-local', 'es-us-x-sfb-local', 'es-us-x-esc-local'];
+function voiceRule(t){
+  let info; try { info = JSON.parse(JarvisHost.voices()); } catch { info = { voices: [] }; }
+  const have = VOICES.filter(n => info.voices.some(v => v.name === n && v.local));
+  if (!have.length) return { kind:'voice', mood:'sarcastic', reply:'No tengo otras voces instaladas.' };
+  const want = /mujer/.test(t) ? have.filter(n => VOICES.indexOf(n) >= 2) : /hombre/.test(t) ? have.filter(n => VOICES.indexOf(n) < 2) : [];
+  const pool = want.length ? want : have, next = pool[(pool.indexOf(info.current) + 1) % pool.length];
+  return { kind:'voice', mood:'happy', reply:'¿Qué tal esta voz? Si no te gusta, dime «cambia de voz».', act(){ JarvisHost.setVoice('com.google.android.tts', next); } };
+}
 function interpret(raw){
   // low keeps accents for things we show/say back; t is the same text folded for matching (same length)
   const low = raw.toLowerCase().replace(/[¿?¡!,;]|\.(?!\d)/g, ' ').replace(/\s+/g, ' ').trim(), t = fold(low);
@@ -1131,6 +1141,8 @@ function interpret(raw){
     return { kind:'stop_ring', mood:'happy', reply: snooze ? 'Te aviso otra vez en cinco minutos.' : 'Listo.', act(){ stopRing(snooze ? 5 : 0); } };
   }
 
+  // ---- voice: "cambia de voz" goes to the next natural voice; "voz de hombre/mujer" picks among those
+  if (window.JarvisHost && JarvisHost.voices && /\b(cambia(r)? (de |la |tu )?voz|otra voz|voz de (hombre|mujer))\b/.test(t)) return voiceRule(t);
   // ---- the PC's power: "prende la PC" (Wake-on-LAN from here), "apágala", "suspende", "reinicia", "¿está prendida?"
   const power = pcPowerRule(t); if (power) return power;
   // ---- "…en la PC": the PC app does it with its own tools and answers back through the Echo

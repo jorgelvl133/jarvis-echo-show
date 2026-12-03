@@ -8,6 +8,7 @@ const { Tracker } = require('./tracker');
 const { EnergyMeter } = require('./energy');
 const organizer = require('./organizer');
 const backup = require('./backup');
+const actlog = require('./actlog');
 
 const BRAIN = 'https://jarvis-brain.jorgelvl133.workers.dev';
 const DEVICE = 'pc-' + os.hostname().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
@@ -19,6 +20,7 @@ app.setAppUserModelId('com.jarvis.desktop');
 const userFile = n => path.join(app.getPath('userData'), n);
 const settings = Object.assign({ bubble: true, paused: false, autostart: true, exclude: ['keepass', 'bitwarden', '1password', 'banco', 'bcp', 'interbank'], bubblePos: null },
   readJSON(userFile('settings.json')));
+const log = actlog.create(userFile('registro')); // what Jarvis did here, in the userData folder (registro)
 function readJSON(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } }
 function saveSettings() { fs.mkdirSync(app.getPath('userData'), { recursive: true }); fs.writeFileSync(userFile('settings.json'), JSON.stringify(settings, null, 2)); }
 
@@ -139,6 +141,7 @@ const newId = p => p + '-' + require('crypto').randomUUID();
 let pendingPower = null;
 async function doPower(action, from) {
   const r = await tools.power(action);
+  log.add({ from: from || 'panel', tool: 'power', args: { action }, ok: r.ok !== false, error: r.error });
   pendingPower = action === 'shutdown' || action === 'restart' ? { action, at: Date.now() + 30000 } : action === 'cancel' ? null : pendingPower;
   const word = { shutdown: 'Apago la PC en 30 segundos', restart: 'Reinicio la PC en 30 segundos', sleep: 'Suspendo la PC', lock: 'PC bloqueada', cancel: 'Apagado cancelado' }[action] || 'Listo';
   send('power', { pending: pendingPower, action, word });
@@ -172,6 +175,7 @@ const org = () => (settings.organizer = Object.assign({ rules: [], everyDays: 2,
 function orgState() { const o = org(); return { rules: o.rules, everyDays: o.everyDays, lastRun: o.lastRun, lastCount: o.lastCount, canUndo: o.lastLog.length > 0, presets: organizer.PRESETS }; }
 function runOrganizer(auto) {
   const o = org(), r = organizer.organize(o.rules);
+  if (auto) log.add({ from: 'automático', tool: 'organize_files', args: { action: 'run', movidos: r.moved.length }, ok: !r.errors.length });
   o.lastRun = Date.now();
   if (r.moved.length) { o.lastLog = r.moved; o.lastCount = r.moved.length; }
   saveSettings();
@@ -235,13 +239,13 @@ const LABELS = { open_app: 'Abriendo programa', open_path: 'Abriendo', open_url:
   open_settings: 'Configuración', kill_process: 'Cerrando programa', web_search: 'Buscando en internet', organize_files: 'Ordenando archivos' };
 
 let busy = false;
-async function ask({ text = '', audio = null, withScreen = false }) {
+async function ask({ text = '', audio = null, withScreen = false, from = 'pc' }) {
   if (!KEY) throw new Error('Primero vincula este equipo');
   busy = true; send('mood', 'thinking');
   try {
     const body = { text, tools: tools.declarations, context: `Windows, usuario ${os.userInfo().username}, carpeta personal ${os.homedir()} (Escritorio, Documentos, Descargas, Imágenes están ahí). Equipo ${os.hostname()}.` };
     if (audio) { body.audio = audio; body.audioType = 'audio/wav'; }
-    if (withScreen) { send('tool', { label: LABELS.screenshot }); const s = await tools.run('screenshot', {}, ctx); if (s._image) body.image = s._image; }
+    if (withScreen) { send('tool', { label: LABELS.screenshot }); const s = await tools.run('screenshot', {}, ctx); if (s._image) body.image = s._image; log.add({ from, tool: 'screenshot', args: {}, ok: !!s._image }); }
     let r = await api('/api/agent', body);
     while (r.calls) {
       const results = [];
@@ -249,6 +253,7 @@ async function ask({ text = '', audio = null, withScreen = false }) {
         send('tool', { name: c.name, label: LABELS[c.name] || c.name, args: c.args });
         console.log('TOOL ' + c.name + ' ' + JSON.stringify(c.args));
         const out = await tools.run(c.name, c.args, ctx);
+        log.add({ from, tool: c.name, args: c.args, ok: out.ok !== false, error: out.error ? String(out.error).slice(0, 200) : undefined });
         const image = out._image; delete out._image;
         results.push({ name: c.name, response: out, image });
       }
@@ -278,7 +283,7 @@ function connect() {
     else if (m.type === 'pc-ask' && m.from !== DEVICE) { // "Jarvis, abre AutoCAD en la PC" said to the Echo
       const to = String(m.from || '').startsWith('echo') ? 'echo' : m.from;
       send('tool', { label: 'Pedido desde el ' + (to === 'echo' ? 'Echo' : 'celular'), args: { name: m.text } });
-      ask({ text: m.text }).then(r => api('/api/say', { text: r.reply, to }))
+      ask({ text: m.text, from: m.from || 'otro equipo' }).then(r => api('/api/say', { text: r.reply, to }))
         .catch(e => api('/api/say', { text: 'Tu PC no pudo hacerlo: ' + e.message, to }).catch(() => {}));
     }
     else if (m.type === 'pc-power' && m.from !== DEVICE) { // "apaga la PC" from the Echo, the phone or the web
@@ -350,6 +355,8 @@ ipcMain.handle('power', (_e, a) => doPower(String(a)));
 ipcMain.handle('focus', (_e, a) => a && a.action === 'start' ? focusApi.start(Math.min(180, Math.max(1, a.minutes | 0)), String(a.label || '')) : a && a.action === 'stop' ? focusApi.stop(false) : focusState());
 ipcMain.on('open-dashboard', () => showDashboard());
 ipcMain.handle('energy', () => meter ? meter.state() : null);
+ipcMain.handle('actlog', () => log.recent(150).map(e => ({ ...e, label: LABELS[e.tool] || e.tool })));
+ipcMain.on('actlog-open', () => { fs.mkdirSync(log.dir, { recursive: true }); shell.openPath(log.dir); });
 ipcMain.handle('organizer', (_e, a) => a && a.action ? organizerApi(a) : orgState());
 ipcMain.handle('pick-folder', async () => { const r = await dialog.showOpenDialog(dash || null, { properties: ['openDirectory', 'createDirectory'], title: 'Elige la carpeta' }); return r.canceled ? null : r.filePaths[0]; });
 ipcMain.on('dash-hide', () => dash && dash.close());
@@ -357,6 +364,7 @@ ipcMain.on('dash-min', () => dash && dash.minimize());
 ipcMain.on('chat', (_e, text) => showPanel(false, () => send('chat', String(text)))); // "ask Jarvis about this" from the dashboard
 
 app.whenReady().then(() => {
+  log.prune();
   // the panel records your voice: allow the microphone for our own pages only
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'media' && wc.getURL().startsWith('file://')));
   session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'media');
