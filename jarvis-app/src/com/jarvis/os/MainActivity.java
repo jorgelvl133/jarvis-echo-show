@@ -339,7 +339,11 @@ public class MainActivity extends Activity {
     private Thread player;
 
     private boolean styled() { return !"normal".equals(getSharedPreferences("voice", 0).getString("style", "jarvis")); }
-    private void applyStyle() { boolean j = styled(); tts.setPitch(j ? 0.9f : 1f); tts.setSpeechRate(j ? 0.93f : 1f); }
+    // older and calmer than the engine's voice: deeper (esd ~146 Hz -> ~117 Hz) and slower; voiceTune() changes both
+    private void applyStyle() {
+        boolean j = styled(); android.content.SharedPreferences p = getSharedPreferences("voice", 0);
+        tts.setPitch(j ? p.getFloat("pitch", 0.8f) : 1f); tts.setSpeechRate(j ? p.getFloat("rate", 0.86f) : 1f);
+    }
     private File sayFile(int gen, int idx) { return new File(getCacheDir(), "say-" + gen + "-" + idx + ".wav"); }
 
     /** id = fx:gen:index:last(1|0) */
@@ -472,6 +476,7 @@ public class MainActivity extends Activity {
             try {
                 o.put("engine", ttsEngine);
                 o.put("style", styled() ? "jarvis" : "normal");
+                o.put("pitch", getSharedPreferences("voice", 0).getFloat("pitch", 0.8f)).put("rate", getSharedPreferences("voice", 0).getFloat("rate", 0.86f));
                 JSONArray es = new JSONArray(), engines = new JSONArray();
                 for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0))
                     engines.put(r.serviceInfo.packageName);
@@ -515,6 +520,13 @@ public class MainActivity extends Activity {
             tts.synthesizeToFile(text, null, f, "sample:" + name);
             if (before != null) tts.setVoice(before); // the request already copied its voice when queued
             return f.getAbsolutePath();
+        }
+
+        /** Pitch and speed of the Jarvis style (1 = the engine's own); saved. */
+        @JavascriptInterface
+        public void voiceTune(float pitch, float rate) {
+            getSharedPreferences("voice", 0).edit().putFloat("pitch", Math.max(0.5f, Math.min(1.5f, pitch))).putFloat("rate", Math.max(0.5f, Math.min(1.5f, rate))).commit();
+            runOnUiThread(new Runnable() { public void run() { if (ttsReady) applyStyle(); } });
         }
 
         /** "jarvis" (calm, deeper, AI sound) or "normal"; saved. */

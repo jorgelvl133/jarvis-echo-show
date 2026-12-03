@@ -9,7 +9,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * The "AI butler" sound for the spoken voice: a thinner speaker-like band, a crisp presence lift,
+ * The "AI butler" sound for the spoken voice: a mature, warm speaker-like band (less top = less youthful),
  * a slightly moving doubled copy (the digital sheen) and a short metallic room. Works on 16-bit mono WAVs.
  */
 final class Fx {
@@ -73,21 +73,21 @@ final class Fx {
     }
 
     static short[] process(short[] in, int rate) {
-        int tail = rate / 4, n = in.length + tail;
+        int tail = rate * 45 / 100, n = in.length + tail; // room tail + an unhurried pause between sentences
         float[] x = new float[n];
         for (int i = 0; i < in.length; i++) x[i] = in[i] / 32768f;
-        // 1) tone: no boom under 120 Hz, a crisp lift around 3 kHz, the top rolled off like a speaker
-        biquad(x, highPass(120, rate));
-        biquad(x, peak(3200, 1.0, 4, rate));
-        biquad(x, peak(250, 1.2, -2, rate));
-        biquad(x, lowPass(9000, rate));
+        // 1) tone: no rumble under 90 Hz, chest warmth around 180 Hz, a gentle clarity lift, the bright top rolled off
+        biquad(x, highPass(90, rate));
+        biquad(x, peak(180, 0.9, 3, rate));
+        biquad(x, peak(2800, 1.0, 2.5, rate));
+        biquad(x, lowPass(7500, rate));
         // 2) digital sheen: a copy 16-20 ms late whose delay drifts slowly (light chorus)
         float[] y = new float[n];
         for (int i = 0; i < n; i++) {
             double d = (0.018 + 0.002 * Math.sin(2 * Math.PI * 0.6 * i / rate)) * rate, j = i - d;
             int k = (int) Math.floor(j); double fr = j - k;
             float late = k >= 0 && k + 1 < n ? (float) (x[k] * (1 - fr) + x[k + 1] * fr) : 0f;
-            y[i] = x[i] + 0.28f * late;
+            y[i] = x[i] + 0.2f * late;
         }
         // 3) a small hard room: two feedback combs, mostly dry
         int[] lens = { (int) (0.023 * rate), (int) (0.031 * rate) };

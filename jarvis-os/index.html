@@ -1126,6 +1126,13 @@ let runId = 0;
 // Google's Latin American voices on the Echo: the first two are male (measured ~146 and ~154 Hz), the last two female
 const VOICES = ['es-us-x-esd-local', 'es-us-x-esf-local', 'es-us-x-sfb-local', 'es-us-x-esc-local'];
 function voiceRule(t){
+  const tune = t.match(/\b(mas|menos) (grave|agudo|lento|rapido|despacio)\b/);
+  if (tune && JarvisHost.voiceTune) { // "habla más grave / más lento": small steps, saved on the Echo
+    let v; try { v = JSON.parse(JarvisHost.voices()); } catch { v = { pitch: .8, rate: .86 }; }
+    const up = tune[1] === 'mas', pitchWord = /grave|agudo/.test(tune[2]), d = (up === /grave|lento|despacio/.test(tune[2])) ? -.05 : .05;
+    const pitch = pitchWord ? v.pitch + d : v.pitch, rate = pitchWord ? v.rate : v.rate + d;
+    return { kind:'voice', mood:'happy', reply: '¿Así está mejor?', act(){ JarvisHost.voiceStyle('jarvis'); JarvisHost.voiceTune(pitch, rate); } };
+  }
   if (/voz normal|voz (de )?jarvis|modo jarvis/.test(t) && JarvisHost.voiceStyle) { // the AI-butler sound on or off
     const plain = /normal/.test(t);
     return { kind:'voice', mood:'happy', reply: plain ? 'Listo, vuelvo a mi voz normal.' : 'Modo Jarvis activado. A sus órdenes.', act(){ JarvisHost.voiceStyle(plain ? 'normal' : 'jarvis'); } };
@@ -1148,7 +1155,7 @@ function interpret(raw){
   }
 
   // ---- voice: "cambia de voz" goes to the next natural voice; "voz de hombre/mujer" picks among those
-  if (window.JarvisHost && JarvisHost.voices && /\b(cambia(r)? (de |la |tu )?voz|otra voz|voz de (hombre|mujer)|voz normal|voz (de )?jarvis|modo jarvis)\b/.test(t)) return voiceRule(t);
+  if (window.JarvisHost && JarvisHost.voices && /\b(cambia(r)? (de |la |tu )?voz|otra voz|voz de (hombre|mujer)|voz normal|voz (de )?jarvis|modo jarvis|(habla|voz) (mas|menos) (grave|agudo|lento|rapido|despacio))\b/.test(t)) return voiceRule(t);
   // ---- the PC's power: "prende la PC" (Wake-on-LAN from here), "apágala", "suspende", "reinicia", "¿está prendida?"
   const power = pcPowerRule(t); if (power) return power;
   // ---- "…en la PC": the PC app does it with its own tools and answers back through the Echo
