@@ -34,7 +34,7 @@ ok((await api('/api/stats', { key: KEY.slice(0, -1) })).status === 401, 'almost-
 r = await fetch(BASE + '/api/sync', { method: 'OPTIONS' });
 ok(r.status === 204 && r.headers.get('access-control-allow-headers').includes('Authorization'), 'CORS preflight');
 r = await api('/api/stats');
-ok(r.status === 200 && r.j.schema === 6, 'stats + schema', JSON.stringify(r.j));
+ok(r.status === 200 && r.j.schema === 7, 'stats + schema', JSON.stringify(r.j));
 const ws = await socket('pc-test');
 ok(ws.ws.protocol === 'jarvis', 'websocket subprotocol');
 let bad = false; try { await socket('evil', 'wrong'); } catch { bad = true; }
@@ -132,7 +132,7 @@ if (!LIGHT) {
   // --- backups: export, import (nothing lost, nothing duplicated), status
   r = await api('/api/export');
   const dump = r.j;
-  ok(r.status === 200 && dump.app === 'jarvis-brain' && dump.schema === 6 && dump.tables.tasks.length && dump.tables.messages.length
+  ok(r.status === 200 && dump.app === 'jarvis-brain' && dump.schema === 7 && dump.tables.tasks.length && dump.tables.messages.length
     && !dump.tables.emb && !dump.tables.meta.some(m => m.k === 'pair'), 'export', Object.keys(dump.tables || {}).join());
   ok(dump.tables.keys.every(k => k.hash.length === 64), 'export keeps key hashes only');
   ok((await api('/api/import', { method: 'POST', body: { tables: {} } })).status === 400, 'import of a non-backup -> 400');
@@ -168,6 +168,49 @@ if (!LIGHT) {
   await api('/api/status', { method: 'POST', body: { tick: night } });
   r = await api('/api/status', { method: 'POST', body: { tick: night + 20 * 60000 } });
   ok(!r.j.sent.includes('echo'), 'no Echo notice at night', JSON.stringify(r.j.sent));
+
+  // --- notifications on the phone: a fake push service on this machine receives and decrypts them, like the iPhone would
+  {
+    const { createServer } = await import('node:http'), S = crypto.subtle, te = new TextEncoder();
+    const b64u = b => Buffer.from(b).toString('base64url'), hk = async (salt, ikm, info, n) => new Uint8Array(await S.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, await S.importKey('raw', ikm, 'HKDF', false, ['deriveBits']), n * 8));
+    const ua = await S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const uaPub = new Uint8Array(await S.exportKey('raw', ua.publicKey)), auth = crypto.getRandomValues(new Uint8Array(16));
+    const got = []; let answer = 201;
+    const srv = createServer(async (q, res) => {
+      const body = new Uint8Array(Buffer.concat(await Array.fromAsync(q)));
+      try {
+        const salt = body.slice(0, 16), asPub = body.slice(21, 21 + body[20]);
+        const secret = new Uint8Array(await S.deriveBits({ name: 'ECDH', public: await S.importKey('raw', asPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []) }, ua.privateKey, 256));
+        const ikm = await hk(auth, secret, Uint8Array.from([...te.encode('WebPush: info\0'), ...uaPub, ...asPub]), 32);
+        const key = await S.importKey('raw', await hk(salt, ikm, te.encode('Content-Encoding: aes128gcm\0'), 16), 'AES-GCM', false, ['decrypt']);
+        const plain = new Uint8Array(await S.decrypt({ name: 'AES-GCM', iv: await hk(salt, ikm, te.encode('Content-Encoding: nonce\0'), 12) }, key, body.slice(21 + body[20])));
+        got.push({ auth: q.headers.authorization, ttl: q.headers.ttl, msg: JSON.parse(new TextDecoder().decode(plain.slice(0, -1))) });
+      } catch (e) { got.push({ error: e.message }); }
+      res.statusCode = answer; res.end();
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const endpoint = `http://127.0.0.1:${srv.address().port}/push/${uid('sub')}`;
+    r = await api('/api/push');
+    ok(r.status === 200 && /^[\w-]{87}$/.test(r.j.publicKey), 'push: public key for subscribing', JSON.stringify(r.j));
+    ok((await api('/api/push', { method: 'POST', body: { subscription: { endpoint: 'ftp://x', keys: { p256dh: 'a', auth: 'b' } } } })).status === 400, 'push: bad subscription -> 400');
+    r = await api('/api/push', { method: 'POST', device: 'phone-test', body: { subscription: { endpoint, keys: { p256dh: b64u(uaPub), auth: b64u(auth) } }, test: true } });
+    ok(r.j.sent && r.j.sent.includes(201) && got[0] && got[0].msg && got[0].msg.title === 'Jarvis' && /^vapid t=.+, k=/.test(got[0].auth), 'push: test notification decrypts on the phone', JSON.stringify(r.j) + JSON.stringify(got));
+    got.length = 0;
+    await api('/api/say', { method: 'POST', device: 'pc-test', body: { text: 'Listo: abrí AutoCAD en tu PC.', to: 'siri-test' } });
+    await wait(1500);
+    ok(got.some(g => g.msg && g.msg.body === 'Listo: abrí AutoCAD en tu PC.'), 'push: the PC\'s answer to Siri reaches the phone', JSON.stringify(got));
+    got.length = 0;
+    const remId = uid('rem');
+    await api('/api/sync', { method: 'POST', device: 'phone-test', body: { changes: { schedule: [{ id: remId, kind: 'reminder', at: Date.now() + 4000, label: 'Sacar la ropa', updated: Date.now() }] } } });
+    for (let i = 0; i < 30 && !got.length; i++) await wait(500);
+    ok(got.some(g => g.msg && g.msg.title === 'Recordatorio' && g.msg.body === 'Sacar la ropa'), 'push: reminder on time, from the brain\'s own alarm', JSON.stringify(got));
+    await api('/api/sync', { method: 'POST', body: { changes: { schedule: [{ id: remId, deleted: true, updated: Date.now() + 1 }] } } });
+    answer = 410; // the phone unsubscribed
+    await api('/api/push', { method: 'POST', body: { test: true } });
+    r = await api('/api/push');
+    ok(!r.j.phones.some(p => p.device === 'phone-test'), 'push: a gone subscription is dropped');
+    srv.close();
+  }
 }
 
 if (!LIGHT) {
@@ -232,7 +275,7 @@ if (!LIGHT) {
   const v0 = (await api('/api/stats')).j.v, pet = 'Michi' + Math.random().toString(36).slice(2, 6);
   await api('/api/ask', { method: 'POST', device: 'pc-test', body: { text: `Por cierto, mi nuevo gato se llama ${pet} y es naranja.` } });
   let learned = false;
-  for (let i = 0; i < 20 && !learned; i++) { await wait(500); learned = (await api('/api/sync?since=' + v0)).j.changes.memories.some(m => String(m.source).startsWith('auto:') && m.text.includes(pet)); }
+  for (let i = 0; i < 20 && !learned; i++) { await wait(500); learned = (await api('/api/sync?since=' + v0)).j.changes.memories.some(m => m.text.includes(pet)); } // on its own, or with the remember tool
   ok(learned, 'learns facts on its own');
 
   // memory by meaning: no shared words between the question and the fact, and enough other memories that words alone can't pick it
@@ -247,6 +290,33 @@ if (!LIGHT) {
   r = await api('/api/ask', { method: 'POST', device: 'pc-test', body: { text: '¿Qué comida me encanta?' } });
   ok(/ceviche|conchas/i.test(r.j.reply || ''), 'recalls a memory by meaning', r.j.reply);
   await api('/api/sync', { method: 'POST', body: { changes: { memories: memRows.map(m => ({ id: m.id, deleted: true, updated: Date.now() })) } } });
+
+  // acting from the phone / Siri: the brain's own tools (rows reach every device live)
+  const item = 'pilas' + Math.random().toString(36).slice(2, 5), va = (await api('/api/stats')).j.v;
+  ws.events.length = 0;
+  r = await api('/api/ask', { method: 'POST', device: 'phone-test', body: { text: `Anota en mis pendientes comprar ${item}` } });
+  let ch = (await api('/api/sync?since=' + va)).j.changes;
+  ok(r.j.did.includes('add_task') && ch.tasks.some(t => t.text.includes(item) && !t.done), 'phone: add a task', JSON.stringify(r.j));
+  await wait(300);
+  ok(ws.events.some(e => e.type === 'changes' && e.changes.tasks), 'the new task reaches devices live');
+  r = await api('/api/ask', { method: 'POST', device: 'phone-test', body: { text: `Ya compré las ${item}, márcalo como hecho` } });
+  ch = (await api('/api/sync?since=' + va)).j.changes;
+  ok(r.j.did.includes('complete_task') && ch.tasks.some(t => t.text.includes(item) && t.done), 'phone: complete a task', JSON.stringify(r.j));
+  r = await api('/api/ask', { method: 'POST', device: 'siri-test', body: { text: 'Recuérdame en 45 minutos sacar la ropa de la lavadora' } });
+  ch = (await api('/api/sync?since=' + va)).j.changes;
+  const rem = ch.schedule.find(s => /ropa|lavadora/i.test(s.label) && !s.deleted);
+  ok(r.j.did.includes('schedule') && rem && Math.abs(rem.at - (Date.now() + 45 * 60000)) < 3 * 60000, 'siri: reminder in 45 min', JSON.stringify(r.j) + JSON.stringify(rem));
+  const tmw = new Date(Date.now() + 86400e3).toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+  r = await api('/api/ask', { method: 'POST', device: 'siri-test', body: { text: 'Pon una alarma mañana a las 6 y media de la mañana' } });
+  ch = (await api('/api/sync?since=' + va)).j.changes;
+  const alarm = ch.schedule.find(s => s.kind === 'alarm' && !s.deleted && new Date(s.at).toLocaleString('sv-SE', { timeZone: 'America/Lima' }).startsWith(tmw + ' 06:30'));
+  ok(r.j.did.includes('schedule') && alarm, 'siri: alarm tomorrow 6:30 (Lima time)', JSON.stringify(r.j) + JSON.stringify(ch.schedule.map(s => [s.kind, new Date(s.at).toISOString()])));
+  r = await api('/api/ask', { method: 'POST', device: 'siri-test', body: { text: 'Cancela el recordatorio de la ropa' } });
+  ch = (await api('/api/sync?since=' + va)).j.changes;
+  ok(r.j.did.includes('cancel_schedule') && ch.schedule.some(s => s.id === rem?.id && s.deleted), 'siri: cancel the reminder', JSON.stringify(r.j));
+  if (alarm) await api('/api/sync', { method: 'POST', body: { changes: { schedule: [{ id: alarm.id, deleted: true, updated: Date.now() }] } } });
+  r = await api('/api/ask', { method: 'POST', device: 'phone-test', body: { text: '¿Cuál es la capital de Francia?' } });
+  ok(/par[ií]s/i.test(r.j.reply) && !r.j.did.length, 'plain questions still answered, no tools', JSON.stringify(r.j));
 
   r = await api('/api/search', { method: 'POST', body: { q: '¿En qué año se fundó Lima?' } });
   ok(r.status === 200 && /1535/.test(r.j.resumen || ''), 'web search summary', JSON.stringify(r.j).slice(0, 300));

@@ -13,11 +13,11 @@ function png(w, h, rgba) {
 }
 // signed distance to a rounded rectangle centered at (cx, cy)
 const rrect = (x, y, cx, cy, hw, hh, r) => { const qx = Math.abs(x - cx) - (hw - r), qy = Math.abs(y - cy) - (hh - r); return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r; };
-function icon(S) {
+function icon(S, square = false) { // square: no rounded corners (iOS rounds home-screen icons itself)
   const buf = Buffer.alloc(S * S * 4), k = S / 256;
   for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
     const px = x + .5, py = y + .5;
-    const bg = Math.min(1, Math.max(0, .5 - rrect(px, py, S / 2, S / 2, S / 2, S / 2, 58 * k)));
+    const bg = square ? 1 : Math.min(1, Math.max(0, .5 - rrect(px, py, S / 2, S / 2, S / 2, S / 2, 58 * k)));
     const d = Math.hypot(px - S / 2, py - S * .36) / S; // background: radial glow toward the top
     let r = 28 - d * 26, g = 32 - d * 28, b = 41 - d * 33, a = bg;
     for (const ex of [96, 160]) {
@@ -33,4 +33,7 @@ function icon(S) {
 mkdirSync(new URL('../assets/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../assets/icon.png', import.meta.url), icon(256));
 writeFileSync(new URL('../assets/tray.png', import.meta.url), icon(32));
+// the phone app served by the brain: iPhone home screen and the install manifest
+writeFileSync(new URL('../../brain/public/icon-180.png', import.meta.url), icon(180, true));
+writeFileSync(new URL('../../brain/public/icon-512.png', import.meta.url), icon(512, true));
 console.log('icons written');

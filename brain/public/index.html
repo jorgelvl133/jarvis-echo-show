@@ -6,6 +6,12 @@
 <meta name="theme-color" content="#0b0c10">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
+<!-- iPhone: full screen from the home screen, its own icon and name -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Jarvis">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <title>Jarvis</title>
 <style>
 :root{--bg:#07080b;--text:#f3f4f7;--muted:rgba(243,244,247,.55);--line:rgba(255,255,255,.1);--accent:#5ee7ff;--warn:#ff6b35;--ok:#3ddc84;
@@ -59,6 +65,11 @@ h2{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute
 .item.done .chk{background:var(--ok);border-color:var(--ok)}
 .del{width:30px;height:30px;border-radius:50%;color:var(--muted);font-size:18px;flex:none}
 .empty{color:var(--muted);padding:18px 4px;font-size:14px}
+#more{overflow-y:auto}
+.note{color:var(--muted);font-size:14px;line-height:1.45;margin:0 0 10px}
+.note b,.steps b{color:var(--text);font-weight:600}
+.steps{color:var(--muted);font-size:14px;line-height:1.5;padding-left:20px;margin:10px 0 0;display:flex;flex-direction:column;gap:6px}
+#siriBox .row{margin-bottom:8px}
 #toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,120px);padding:11px 18px;border-radius:20px;font-size:14px;transition:transform .4s cubic-bezier(.2,.8,.2,1);z-index:9;max-width:90vw}
 #toast.show{transform:translate(-50%,0)}
 #pair{max-width:420px;margin:12vh auto 0;padding:26px;text-align:center}
@@ -96,7 +107,7 @@ details .inp{margin-top:8px;width:100%}
     <button class="icon-btn" id="linkBtn" title="Vincular otro dispositivo" aria-label="Vincular otro dispositivo"><svg viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg></button>
   </header>
   <nav class="tabs glass" id="tabs">
-    <button data-s="chat" class="on">Chat</button><button data-s="tasks">Tareas</button><button data-s="mem">Memoria</button><button data-s="agenda">Agenda</button>
+    <button data-s="chat" class="on">Chat</button><button data-s="tasks">Tareas</button><button data-s="mem">Memoria</button><button data-s="agenda">Agenda</button><button data-s="more">Más</button>
   </nav>
   <main>
     <section id="chat" class="glass on">
@@ -127,6 +138,33 @@ details .inp{margin-top:8px;width:100%}
       <h2>Recordatorios y alarmas</h2>
       <div class="row"><input id="remIn" class="inp" placeholder="Recordarme…"><input id="remAt" class="inp" type="datetime-local" style="flex:0 1 210px"><button class="btn" id="remAdd">+</button></div>
       <div class="list" id="remList"></div>
+    </section>
+    <section id="more" class="glass">
+      <div id="installBox" hidden>
+        <h2>Instálalo como app</h2>
+        <p class="note">En Safari toca <b>Compartir</b> → <b>Agregar a inicio</b> y abre Jarvis desde ese ícono. Así queda a pantalla completa, nunca te vuelve a pedir la clave y puede mandarte notificaciones.</p>
+      </div>
+      <h2>Notificaciones</h2>
+      <p class="note" id="pushNote">Recordatorios a su hora, lo que te responda la PC, tu agenda y avisos si algo se cae, aunque no estés en casa.</p>
+      <div class="row"><button class="btn" id="pushBtn">Activar notificaciones</button><button class="btn ghost" id="pushTest" hidden>Probar</button></div>
+      <h2 style="margin-top:22px">Siri</h2>
+      <p class="note">Di <b>«Oye Siri, Jarvis»</b>, háblale, y Siri te lee la respuesta: funciona con el celular bloqueado, con AirPods y en el auto. Puede anotar tareas, poner alarmas y recordatorios, prender o apagar tu PC y hablar por el Echo.</p>
+      <button class="btn" id="siriBtn">Preparar Siri</button>
+      <div id="siriBox" hidden>
+        <p class="note">Esta clave es solo para Siri (la puedes revocar sin afectar lo demás). No la compartas.</p>
+        <div class="row"><input class="inp" id="siriKey" readonly><button class="btn ghost" data-copy="siriKey">Copiar</button></div>
+        <div class="row"><input class="inp" id="siriUrl" readonly><button class="btn ghost" data-copy="siriUrl">Copiar</button></div>
+        <ol class="steps">
+          <li>Abre la app <b>Atajos</b> → <b>+</b> (nuevo atajo) y ponle de nombre <b>Jarvis</b>.</li>
+          <li>Agrega la acción <b>Dictar texto</b> (idioma: Español).</li>
+          <li>Agrega <b>Obtener contenido de URL</b>: pega la dirección de arriba; toca la flecha y elige <b>Método: POST</b>.</li>
+          <li>En <b>Encabezados</b> agrega <b>Authorization</b> con el valor <b>Bearer </b> + la clave (copiada arriba, con un espacio después de Bearer), y <b>X-Device</b> con <b>siri-iphone</b>.</li>
+          <li>En <b>Cuerpo de la solicitud</b> elige <b>JSON</b>, agrega un campo de texto <b>text</b> y como valor la variable <b>Texto dictado</b>.</li>
+          <li>Agrega <b>Obtener valor del diccionario</b>: clave <b>reply</b>.</li>
+          <li>Agrega <b>Mostrar resultado</b> con el <b>Valor del diccionario</b>. Con Siri, te lo lee en voz alta.</li>
+          <li>Listo: di <b>«Oye Siri, Jarvis»</b>.</li>
+        </ol>
+      </div>
     </section>
   </main>
 </div>
@@ -217,7 +255,7 @@ async function loadMessages(){
   $('#log').innerHTML = messages.map(m => `<div class="m ${m.role === 'jarvis' ? 'jarvis' : 'user'}">${esc(m.text)}<small>${esc(where(m.device))} · ${hm(m.at)}</small></div>`).join('');
   $('#log').scrollTop = 1e9;
 }
-const where = d => !d ? '' : d.startsWith('echo') ? 'Echo' : d.startsWith('phone') ? 'Celular' : d.startsWith('pc') ? 'PC' : d;
+const where = d => !d ? '' : d.startsWith('echo') ? 'Echo' : d.startsWith('siri') ? 'Siri' : d.startsWith('phone') ? 'Celular' : d.startsWith('pc') ? 'PC' : d;
 const hm = t => new Date(t).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
 function bubble(role, text, cls = ''){ const d = document.createElement('div'); d.className = `m ${role} ${cls}`; d.textContent = text; $('#log').appendChild(d); $('#log').scrollTop = 1e9; return d; }
 async function send(text){
@@ -290,6 +328,49 @@ $('#memAdd').onclick = addMem; $('#memIn').addEventListener('keydown', e => { if
 $('#remAdd').onclick = addRem;
 $('#tabs').onclick = e => { const s = e.target.dataset.s; if (!s) return; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b === e.target)); document.querySelectorAll('main section').forEach(x => x.classList.toggle('on', x.id === s)); };
 
+/* ---------- más: notifications, Siri, install ---------- */
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent), STANDALONE = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const pushOk = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+async function currentSub(){ return pushOk() ? (await navigator.serviceWorker.ready).pushManager.getSubscription() : null; }
+async function renderMore(){
+  $('#installBox').hidden = !(IOS && !STANDALONE);
+  const sub = await currentSub().catch(() => null);
+  $('#pushBtn').textContent = sub ? 'Desactivar notificaciones' : 'Activar notificaciones';
+  $('#pushTest').hidden = !sub;
+  if (!pushOk()) $('#pushNote').textContent = IOS && !STANDALONE ? 'Para recibir notificaciones, primero instálalo (arriba) y ábrelo desde el ícono.' : 'Este navegador no puede recibir notificaciones.';
+}
+$('#pushBtn').onclick = async () => {
+  try {
+    const sub = await currentSub();
+    if (sub) { await api('/api/push', { unsubscribe: sub.endpoint }); await sub.unsubscribe(); toast('Notificaciones desactivadas'); return renderMore(); }
+    if (IOS && !STANDALONE) return toast('Primero agrega Jarvis a tu pantalla de inicio y ábrelo desde ahí');
+    if (!pushOk()) return toast('Este navegador no puede recibir notificaciones');
+    if (await Notification.requestPermission() !== 'granted') return toast('Sin permiso: actívalo en Ajustes → Notificaciones → Jarvis');
+    const { publicKey } = await api('/api/push');
+    const s = await (await navigator.serviceWorker.ready).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(publicKey) });
+    await api('/api/push', { subscription: s.toJSON(), test: true });
+    toast('Listo: te mandé una de prueba'); renderMore();
+  } catch (e) { toast('No se pudo: ' + e.message); }
+};
+$('#pushTest').onclick = () => api('/api/push', { test: true }).then(() => toast('Enviada'), e => toast(e.message));
+// Siri gets its own key (pair + claim in one go), revocable without touching this phone
+$('#siriBtn').onclick = async () => {
+  try {
+    const { code } = await api('/api/pair/new', {});
+    const r = await fetch('/api/pair/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, device: 'siri-iphone' }) });
+    const j = await r.json(); if (!r.ok || !j.key) throw new Error(j.error || 'no se pudo crear la clave');
+    $('#siriKey').value = j.key; $('#siriUrl').value = location.origin + '/api/ask';
+    $('#siriBox').hidden = false; $('#siriBtn').hidden = true;
+  } catch (e) { toast(e.message); }
+};
+document.addEventListener('click', async e => {
+  const id = e.target.dataset && e.target.dataset.copy; if (!id) return;
+  const v = $('#' + id).value;
+  try { await navigator.clipboard.writeText(v); } catch { $('#' + id).select(); document.execCommand('copy'); }
+  toast('Copiado');
+});
+
 /* ---------- mini Jarvis: the same squircle eyes, they look at what you do ---------- */
 let mood = 'idle', lookX = 0, lookTo = 0, blinkAt = performance.now() + 2000;
 function look(dir){ lookTo = dir; setTimeout(() => lookTo = 0, 900); }
@@ -313,6 +394,9 @@ async function start(){
   $('#pair').hidden = true; $('#app').hidden = false;
   $('#voiceBtn').style.color = S.speak ? 'var(--accent)' : '';
   try { await pull(); await loadMessages(); connect(); } catch (e) { toast(e.message); setLive(false); }
+  renderMore();
+  // keep the brain's copy of this phone's subscription (the phone may renew it; the brain may have dropped it)
+  currentSub().then(s => s && api('/api/push', { subscription: s.toJSON() })).catch(() => {});
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 start();

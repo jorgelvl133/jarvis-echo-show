@@ -33,7 +33,7 @@ Todas las rutas son `/api/...` y van con `Authorization: Bearer <BRAIN_KEY>` y `
 | `GET /api/health` | ¿Vivo? (sin clave) |
 | `GET /api/sync?since=N` | Cambios desde la versión N (`more: true` → pedir de nuevo desde `v`) |
 | `POST /api/sync` `{changes:{tasks:[...], memories:[...], schedule:[...], settings:[...]}}` | Guardar filas |
-| `POST /api/ask` `{text}` | Pregunta a Jarvis (memoria por significado + conversación compartida) |
+| `POST /api/ask` `{text}` | Pregunta a Jarvis (memoria por significado + conversación compartida). También actúa: agrega o completa tareas, programa recordatorios/alarmas/temporizadores, cancela, recuerda datos, habla por el Echo, prende/apaga la PC, le pregunta a la PC y da el clima (`did` dice qué hizo). Así sirve para el chat, el celular y Siri |
 | `POST /api/search` `{q}` | Búsqueda en internet resumida (la herramienta web_search de la PC); no entra a la conversación |
 | `POST /api/log` `{text, reply}` | Lo que un dispositivo respondió solo, para que la conversación sea una |
 | `GET /api/messages?limit=50` | Conversación compartida |
@@ -42,6 +42,7 @@ Todas las rutas son `/api/...` y van con `Authorization: Bearer <BRAIN_KEY>` y `
 | `GET /api/keys` · `POST {revoke: id}` | Claves de los dispositivos vinculados; revocar corta solo a ese (responde 401 `revoked` y ese equipo la olvida). Solo con la clave principal |
 | `GET /api/export` · `POST /api/import` | Respaldo completo / devolverlo (solo agrega lo que falta y lo más nuevo, nunca borra; import solo con la clave principal). La PC guarda uno diario en `E:\Jarvis\Respaldos`; restaurar: `node tools/restore.mjs <archivo>` |
 | `GET /api/status` · `POST {backup}` | Salud: cerebro, Echo, PCs, Gemini, calendario, último respaldo. Cada 5 min avisa a la PC si el Echo lleva 15 min desconectado (no de noche) o Gemini 10 min sin responder |
+| `GET /api/push` → `{publicKey, phones}` · `POST {subscription}` · `POST {unsubscribe: endpoint}` · `POST {test: true}` | Notificaciones del celular (Web Push con VAPID; en iPhone solo con la app instalada en la pantalla de inicio). Llegan: recordatorios y temporizadores a la hora exacta, `say` con `to: phone|siri|all`, alertas de salud y la agenda si no estás en la PC |
 | `GET /api/stats` | Conteos, dispositivos, tamaño de la base |
 | `POST /api/agent` `{text, tools, image?, audio?}` / `{session, results}` | Jarvis con herramientas del dispositivo (modelo más listo si hay imagen, audio o una pregunta de análisis) |
 | `POST /api/activity` / `GET /api/activity/summary` | Lo que haces en la PC (la app de PC lo envía cada minuto) |

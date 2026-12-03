@@ -13,6 +13,7 @@
 //  - a `data` JSON column on each table carries new fields without migrations.
 
 import { DurableObject } from 'cloudflare:workers';
+import * as webpush from './push.js';
 import { eventsBetween, parts, zoned } from './ics.js';
 
 const TZ_DEFAULT = 'America/Lima';
@@ -71,7 +72,11 @@ const MIGRATIONS = [
   [ // 6: one key per paired device (only its sha256 is kept), so a lost phone is cut off without touching the others
     `CREATE TABLE keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, device TEXT, created INTEGER NOT NULL, last_used INTEGER, revoked INTEGER NOT NULL DEFAULT 0)`,
   ],
+  [ // 7: phones that receive notifications (Web Push subscriptions)
+    `CREATE TABLE push (endpoint TEXT PRIMARY KEY, device TEXT, keys TEXT NOT NULL, created INTEGER NOT NULL, last_ok INTEGER)`,
+  ],
 ];
+const PUSH_SUBJECT = 'https://jarvis-brain.jorgelvl133.workers.dev'; // who sends (VAPID); never the user's email
 // deeper thinking (analysis, plans, images, voice) at low thinking effort: ~5 s. Measured Dec 2026: 3.5-flash ~30 s, flash-latest often 503.
 const MODELS_SMART = ['gemini-3-flash-preview', 'gemini-flash-lite-latest'];
 const MODELS_BRIEF = [...MODELS_SMART, 'gemini-3.1-flash-lite']; // the daily reports: every model before the plain fallback
@@ -123,7 +128,7 @@ async function sha256hex(s) {
   return [...d].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 // what a backup holds (emb, the meaning vectors, is rebuilt from the memories)
-const EXPORT_TABLES = [...Object.keys(TABLES), 'messages', 'devices', 'activity', 'focus', 'energy', 'meta', 'keys'];
+const EXPORT_TABLES = [...Object.keys(TABLES), 'messages', 'devices', 'activity', 'focus', 'energy', 'meta', 'keys', 'push'];
 
 // The key travels as "Authorization: Bearer <key>", or for WebSockets (browsers can't set headers) as the second
 // subprotocol: new WebSocket(url, ['jarvis', key]).
@@ -212,6 +217,7 @@ export class Brain extends DurableObject {
         case '/api/weather': return json({ weather: await this.weather() });
         case '/api/nudges': return json(await this.nudgeTick(Number(body.at) || Date.now(), { dry: body.dry !== false }));
         case '/api/keys': return json(this.keysApi(req.method, body));
+        case '/api/push': return json(await this.pushApi(req.method, body, device));
         case '/api/export': return json(this.exportAll());
         case '/api/import': return json(this.importAll(body));
         case '/api/status':
@@ -270,6 +276,8 @@ export class Brain extends DurableObject {
     }
     const v = this.version();
     if (Object.keys(accepted).length) this.broadcast({ type: 'changes', v, changes: accepted, from: device });
+    const soon = (accepted.schedule || []).filter(r => !r.deleted && ['reminder', 'timer'].includes(r.kind) && r.at > Date.now()).map(r => r.at);
+    if (soon.length) this.armAt(Math.min(...soon)); // the phone gets it right on time
     return { v, accepted: Object.fromEntries(Object.entries(accepted).map(([t, rows]) => [t, rows.map(r => r.id)])) };
   }
 
@@ -314,7 +322,9 @@ export class Brain extends DurableObject {
   say(body, device) {
     const text = String(body.text || '').trim().slice(0, 1000);
     if (!text) throw Object.assign(new Error('text required'), { status: 400 });
-    this.broadcast({ type: 'say', text, to: String(body.to || 'echo'), from: device });
+    const to = String(body.to || 'echo');
+    this.broadcast({ type: 'say', text, to, from: device });
+    if (/^(phone|siri|all)/.test(to)) this.notify({ title: 'Jarvis', body: text }); // e.g. the PC's answer to something asked from the phone or Siri
     return { ok: true, devices: this.ctx.getWebSockets().length };
   }
 
@@ -615,15 +625,91 @@ export class Brain extends DurableObject {
       .map(m => ({ role: m.role === 'jarvis' ? 'model' : 'user', parts: [{ text: m.text }] }));
   }
 
+  /** A question from the phone, Siri or the web. Jarvis can also act from here (BRAIN_TOOLS: tasks, alarms that ring on the
+   *  Echo, memory, the Echo's voice, the PC): no device has to run anything. */
   async ask(body, device) {
     const text = String(body.text || '').trim().slice(0, 2000);
     if (!text) throw Object.assign(new Error('text required'), { status: 400 });
-    const answer = await this.gemini(await this.systemPrompt(text, device), [...this.history(), { role: 'user', parts: [{ text }] }], [], smart(text) ? MODELS_SMART : MODELS);
+    const tz = this.settingsMap().tz || TZ_DEFAULT, L = local(Date.now(), tz), two = n => String(n).padStart(2, '0');
+    const sys = await this.systemPrompt(text, device, `Fecha y hora local exacta: ${L.date}T${two(L.hour)}:${two(L.minute)}. Puedes actuar con tus herramientas (tareas, alarmas y recordatorios que suenan en el Echo, recordar, hablar por el Echo, su PC): úsalas cuando te pida hacer algo, y nunca digas que lo hiciste sin usarlas.`);
+    const contents = [...this.history(), { role: 'user', parts: [{ text }] }], models = smart(text) ? MODELS_SMART : MODELS, did = [];
+    let answer;
+    for (let step = 0; step < 5; step++) {
+      answer = await this.gemini(sys, contents, BRAIN_TOOLS, models);
+      // "listo, te lo anoté" without calling a tool is a made-up action (the fast model does it): ask again, obliged to use one
+      if (!answer.calls.length && !did.length && CLAIMS_ACTION.test(answer.text)) answer = await this.gemini(sys, contents, BRAIN_TOOLS, models, null, 'ANY').catch(() => answer);
+      if (!answer.calls.length) break;
+      contents.push(answer.content);
+      const parts = [];
+      for (const c of answer.calls.slice(0, 5)) {
+        const res = await this.brainTool(c, device).catch(e => ({ ok: false, error: e.message }));
+        did.push(c.name);
+        parts.push({ functionResponse: { name: c.name, response: toolResponse(res) } });
+      }
+      contents.push({ role: 'user', parts });
+    }
+    if (!answer.text) answer.text = did.length ? 'Listo.' : 'No supe qué responder.';
     this.addMessage('user', text, device);
     this.addMessage('jarvis', answer.text, device, answer.model);
     this.broadcast({ type: 'messages', from: device });
     this.later(this.learn(text, answer.text, device));
-    return { reply: answer.text, brain: 'gemini', model: answer.model, web: answer.web, chips: answer.chips };
+    return { reply: answer.text, brain: 'gemini', model: answer.model, web: answer.web, chips: answer.chips, did };
+  }
+
+  /** Runs one of BRAIN_TOOLS. Rows go through push(), so every device (the Echo rings the alarms) gets them live. */
+  async brainTool({ name, args = {} }, device) {
+    const tz = this.settingsMap().tz || TZ_DEFAULT, now = Date.now(), text = String(args.text || '').trim().slice(0, 300);
+    const echoOn = () => this.socketsWhere(t => t === 'echo').length > 0;
+    const closest = (table, where) => { // the row whose words best match `text` (half of them at least)
+      const q = new Set(words(text)); let best = null, score = 0;
+      for (const r of this.sql.exec(`SELECT * FROM ${table} WHERE deleted = 0 ${where}`).toArray()) {
+        const n = words(r.text ?? r.label).filter(x => q.has(x)).length / Math.max(1, q.size);
+        if (n > score) { score = n; best = r; }
+      }
+      return score >= .5 ? best : null;
+    };
+    switch (name) {
+      case 'add_task':
+        if (!text) return { ok: false, error: 'falta el texto' };
+        this.push({ tasks: [{ id: 'brain-' + crypto.randomUUID(), text, done: false, list: 'inbox', created: now, updated: now }] }, device);
+        return { ok: true };
+      case 'complete_task': {
+        const r = closest('tasks', 'AND done = 0');
+        if (!r) return { ok: false, error: 'no encontré esa tarea entre las pendientes' };
+        this.push({ tasks: [{ ...this.decode('tasks', r), done: true, updated: now }] }, device);
+        return { ok: true, tarea: r.text };
+      }
+      case 'schedule': {
+        const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})/.exec(String(args.at || ''));
+        const at = Number(args.minutes) > 0 ? now + Number(args.minutes) * 60000 : m ? zoned(+m[1], +m[2], +m[3], +m[4], +m[5], 0, tz) : 0;
+        if (!(at > now)) return { ok: false, error: 'esa hora no es válida o ya pasó' };
+        const kind = ['alarm', 'reminder', 'timer'].includes(args.kind) ? args.kind : 'reminder';
+        this.push({ schedule: [{ id: 'brain-' + crypto.randomUUID(), kind, at, label: String(args.label || text || 'Recordatorio').slice(0, 120), created: now, updated: now }] }, device);
+        return { ok: true, suena: `${local(at, tz).date} ${clock(at, tz)}`, echoConectado: echoOn() };
+      }
+      case 'cancel_schedule': {
+        const r = text ? closest('schedule', `AND at > ${now}`) : this.sql.exec(`SELECT * FROM schedule WHERE deleted = 0 AND at > ? ORDER BY at LIMIT 1`, now).toArray()[0];
+        if (!r) return { ok: false, error: 'no encontré esa alarma o recordatorio' };
+        this.push({ schedule: [{ id: r.id, deleted: true, updated: now }] }, device);
+        return { ok: true, borrado: `${r.label} (${clock(r.at, tz)})` };
+      }
+      case 'remember':
+        if (!text) return { ok: false, error: 'falta el dato' };
+        this.push({ memories: [{ id: 'mem-' + crypto.randomUUID(), text, kind: 'fact', importance: .7, source: device, created: now, updated: now }] }, device);
+        return { ok: true };
+      case 'say_on_echo':
+        if (!text) return { ok: false, error: 'falta el texto' };
+        this.say({ text, to: 'echo' }, device);
+        return { ok: true, echoConectado: echoOn() };
+      case 'pc_power': {
+        const action = String(args.action || '');
+        if (action === 'on') return this.wakePc(device);
+        return this.pcPower({ action }, device);
+      }
+      case 'ask_pc': return { ...this.pcAsk({ text: args.request }, device), nota: 'la PC responderá por su cuenta cuando termine' };
+      case 'weather': return { clima: await this.weather() };
+    }
+    return { ok: false, error: 'herramienta desconocida: ' + name };
   }
 
   /* ---------------- agent: Jarvis acting on a device ---------------- */
@@ -883,7 +969,8 @@ export class Brain extends DurableObject {
   async alarm() {
     try { await this.nudgeTick(); } catch (e) { console.error('nudge', e && e.stack || e); }
     try { this.healthTick(); } catch (e) { console.error('health', e && e.stack || e); }
-    await this.ctx.storage.setAlarm(Date.now() + NUDGE_EVERY);
+    try { await this.remindTick(); } catch (e) { console.error('remind', e && e.stack || e); }
+    await this.ctx.storage.setAlarm(this.nextWake());
   }
   ensureAlarm() {
     if (this.alarmOk) return;
@@ -958,6 +1045,7 @@ export class Brain extends DurableObject {
     this.setMeta('nudge:last', String(now));
     this.addMessage('jarvis', n.text, 'brain', 'nudge');
     this.broadcast({ type: 'nudge', id: n.id, text: n.text, to: n.to, at: now });
+    if (n.id.startsWith('cal:') && n.to !== 'pc') this.notify({ title: 'Agenda', body: n.text, tag: n.id }); // not at the PC: maybe not home either
     this.broadcast({ type: 'messages', from: 'brain' });
     return { sent: n };
   }
@@ -1045,6 +1133,60 @@ export class Brain extends DurableObject {
     return { ok: true, imported: n };
   }
 
+  /* ---------------- notifications on the phone (Web Push, see push.js) ---------------- */
+
+  vapidKey() { try { return this.env.VAPID_JWK ? JSON.parse(this.env.VAPID_JWK) : null; } catch { return null; } }
+
+  /** GET: the public key a phone subscribes with. POST {subscription} | {unsubscribe: endpoint} | {test: true}. */
+  async pushApi(method, body, device) {
+    const jwk = this.vapidKey();
+    if (!jwk) throw Object.assign(new Error('falta la clave VAPID del cerebro'), { status: 503 });
+    if (method === 'POST' && body.subscription) {
+      const s = body.subscription, k = s.keys || {};
+      let u; try { u = new URL(s.endpoint); } catch { u = null; }
+      const local = u && u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname); // tests only
+      if (!u || (u.protocol !== 'https:' && !local) || !k.p256dh || !k.auth || String(k.p256dh).length > 120 || String(k.auth).length > 40)
+        throw Object.assign(new Error('suscripción inválida'), { status: 400 });
+      this.sql.exec(`INSERT INTO push (endpoint, device, keys, created) VALUES (?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET device = excluded.device, keys = excluded.keys`,
+        u.href, device, JSON.stringify({ p256dh: k.p256dh, auth: k.auth }), Date.now());
+    }
+    if (method === 'POST' && body.unsubscribe) this.sql.exec(`DELETE FROM push WHERE endpoint = ?`, String(body.unsubscribe));
+    let sent = null;
+    if (method === 'POST' && body.test) sent = await this.pushAll({ title: 'Jarvis', body: 'Así te llegarán mis avisos cuando no estés en casa.', tag: 'test' });
+    return { publicKey: webpush.publicKey(jwk), phones: this.sql.exec(`SELECT device, created, last_ok FROM push`).toArray(), sent };
+  }
+
+  /** A notification to every subscribed phone. Gone subscriptions (404/410) are dropped. Returns the push services' answers. */
+  async pushAll(payload) {
+    const jwk = this.vapidKey(), subs = this.sql.exec(`SELECT endpoint, keys FROM push`).toArray();
+    if (!jwk || !subs.length) return [];
+    return Promise.all(subs.map(async s => {
+      const status = await webpush.send({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, { url: '/', ...payload }, jwk, PUSH_SUBJECT).catch(e => (console.warn('push', e.message), 0));
+      if (status === 404 || status === 410) this.sql.exec(`DELETE FROM push WHERE endpoint = ?`, s.endpoint);
+      else if (status >= 200 && status < 300) this.sql.exec(`UPDATE push SET last_ok = ? WHERE endpoint = ?`, Date.now(), s.endpoint);
+      return status;
+    }));
+  }
+  notify(payload) { this.later(this.pushAll(payload)); }
+
+  /** Reminders and timers due now reach the phone too (the Echo rings them at home; this is for when you're out). */
+  async remindTick(now = Date.now()) {
+    const due = this.sql.exec(`SELECT id, kind, label, at FROM schedule WHERE deleted = 0 AND kind IN ('reminder', 'timer') AND at <= ? AND at > ?`, now + 15000, now - 10 * 60000).toArray()
+      .filter(r => !this.getMeta('pushed:' + r.id));
+    for (const r of due) {
+      this.setMeta('pushed:' + r.id, String(now));
+      await this.pushAll({ title: r.kind === 'timer' ? 'Temporizador' : 'Recordatorio', body: r.label || 'Es la hora', tag: 'sched-' + r.id });
+    }
+    this.sql.exec(`DELETE FROM meta WHERE k LIKE 'pushed:%' AND CAST(val AS INTEGER) < ?`, now - 2 * 86400e3);
+    return due.length;
+  }
+  /** The next wake of the 5-minute check, earlier if a reminder is due before it. */
+  nextWake(now = Date.now()) {
+    const r = this.sql.exec(`SELECT min(at) AS t FROM schedule WHERE deleted = 0 AND kind IN ('reminder', 'timer') AND at > ?`, now + 15000).one().t;
+    return Math.min(now + NUDGE_EVERY, r || Infinity);
+  }
+  armAt(t) { this.later(this.ctx.storage.getAlarm().then(cur => (!cur || t < cur) && this.ctx.storage.setAlarm(t))); }
+
   /* ---------------- health: is everything alive? ---------------- */
 
   status() {
@@ -1075,7 +1217,9 @@ export class Brain extends DurableObject {
       if (!since) return this.setMeta('health:' + id, String(now));
       if (!told && now - since >= after && !quiet) {
         this.setMeta('health:' + id + ':told', '1'); sent.push(id);
-        this.broadcast({ type: 'health', id, ok: false, text: text(Math.round((now - since) / 60000)), to: 'pc', at: now });
+        const t = text(Math.round((now - since) / 60000));
+        this.broadcast({ type: 'health', id, ok: false, text: t, to: 'pc', at: now });
+        this.notify({ title: 'Jarvis: atención', body: t, tag: 'health-' + id });
       }
     };
     watch('echo', !s.echo.online, 15 * 60000, m => `El Echo lleva ${m} minutos desconectado de mi cerebro. Revisa que tenga luz y wifi.`, 'El Echo volvió a conectarse.');
@@ -1093,6 +1237,23 @@ export class Brain extends DurableObject {
     };
   }
 }
+
+// What Jarvis can do by itself in the cloud (phone, Siri, web): see Brain.brainTool
+const str = d => ({ type: 'string', description: d });
+const BRAIN_TOOLS = [
+  { name: 'add_task', description: 'Anota una tarea pendiente.', parameters: { type: 'object', properties: { text: str('la tarea') }, required: ['text'] } },
+  { name: 'complete_task', description: 'Marca como hecha la tarea pendiente que más se parezca.', parameters: { type: 'object', properties: { text: str('la tarea, en sus palabras') }, required: ['text'] } },
+  { name: 'schedule', description: 'Programa una alarma (despertar), un recordatorio o un temporizador. Suena en el Echo de su casa. Da la hora en `at` o, si dice "en X minutos", en `minutes`.',
+    parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['alarm', 'reminder', 'timer'] }, label: str('qué es, corto (ej. "Llamar a mamá")'),
+      at: str('hora local AAAA-MM-DDTHH:MM'), minutes: { type: 'number', description: 'minutos desde ahora' } }, required: ['kind', 'label'] } },
+  { name: 'cancel_schedule', description: 'Borra una alarma, recordatorio o temporizador próximo (el que más se parezca; sin texto, el más cercano).', parameters: { type: 'object', properties: { text: str('cuál') } } },
+  { name: 'remember', description: 'Guarda un dato duradero que te pide recordar.', parameters: { type: 'object', properties: { text: str('el dato, en tercera persona') }, required: ['text'] } },
+  { name: 'say_on_echo', description: 'Dice un texto en voz alta en el Echo de su casa (para avisar a quien esté ahí).', parameters: { type: 'object', properties: { text: str('lo que dirá') }, required: ['text'] } },
+  { name: 'pc_power', description: 'Su PC: prender (on), apagar (shutdown), suspender (sleep), bloquear (lock), reiniciar (restart) o cancelar un apagado (cancel).',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['on', 'shutdown', 'sleep', 'lock', 'restart', 'cancel'] } }, required: ['action'] } },
+  { name: 'ask_pc', description: 'Pide a su PC que haga algo en ella (abrir un programa o archivo, buscar o mover archivos...). La PC lo hace y responde después.', parameters: { type: 'object', properties: { request: str('el pedido, completo') }, required: ['request'] } },
+  { name: 'weather', description: 'El clima de su ciudad: ahora, hoy y mañana.' },
+];
 
 const AGENT_RULES = [
   'Estás en su PC y tienes control total de ella con tus herramientas: programas, archivos y carpetas (listar, leer, escribir, mover, papelera), ventanas,',
