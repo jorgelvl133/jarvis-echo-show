@@ -134,4 +134,23 @@ async function sync({ folders, exclude, api, onProgress = () => {}, shouldStop =
   return res;
 }
 
-module.exports = { scan, extract, chunk, unzip, sync, PRIVATE };
+const fold = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+/** Files of any type whose name contains query (accents ignored), newest first: for opening a plan by voice in folders
+ *  Windows doesn't index (another drive). [{ruta, modificado, kb}] */
+function findByName(folders, query, ext = '', limit = 15) {
+  const q = fold(query), e = ext ? '.' + fold(ext).replace(/^\./, '') : '', out = [];
+  const walk = (dir, depth) => {
+    if (depth > 12) return;
+    let list; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of list) {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) { if (!SKIP_DIRS.test(d.name)) walk(p, depth + 1); continue; }
+      const n = fold(d.name);
+      if ((!q || n.includes(q)) && (!e || n.endsWith(e))) try { const st = fs.statSync(p); out.push({ ruta: p, t: st.mtimeMs, kb: Math.round(st.size / 1024) }); } catch {}
+    }
+  };
+  for (const f of folders) walk(f, 0);
+  return out.sort((a, b) => b.t - a.t).slice(0, limit).map(x => ({ ruta: x.ruta, modificado: new Date(x.t).toISOString().slice(0, 16).replace('T', ' '), kb: x.kb }));
+}
+
+module.exports = { scan, extract, chunk, unzip, sync, findByName, PRIVATE };

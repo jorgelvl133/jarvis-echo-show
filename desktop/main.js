@@ -275,7 +275,7 @@ function reportNetwork() {
 }
 
 const ctx = {
-  device: DEVICE, api, id: newId, focus: focusApi, organizer: organizerApi, docs: docsApi,
+  device: DEVICE, api, id: newId, focus: focusApi, organizer: organizerApi, docs: docsApi, docFolders: () => docsCfg().folders,
   sync: (table, row) => api('/api/sync', { changes: { [table]: [{ ...row, updated: Date.now() }] } }),
   async confirm(title, detail) {
     const shown = panelOpen() && panel.isVisible(); if (shown) panel.focus();

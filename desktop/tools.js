@@ -73,7 +73,7 @@ const TOOLS = {
   search_files: {
     description: 'Busca archivos en la PC por nombre (índice de Windows), los más recientes primero. ext opcional: dwg, rvt, skp, pdf, docx, stl, 3mf, gcode...',
     parameters: { type: 'object', properties: { query: { type: 'string', description: 'Parte del nombre; vacío = los últimos modificados' }, ext: { type: 'string' }, limit: { type: 'integer' } } },
-    async run({ query = '', ext = '', limit = 15 }) {
+    async run({ query = '', ext = '', limit = 15 }, ctx = {}) {
       const conds = [`SCOPE='file:${os.homedir().replace(/\\/g, '/')}'`, "System.ItemType <> 'Directory'"];
       if (query) conds.push(`System.FileName LIKE '%${String(query).replace(/'/g, "''").replace(/[%_\[\]]/g, '')}%'`);
       if (ext) conds.push(`System.FileExtension = '.${String(ext).replace(/[^a-z0-9]/gi, '')}'`);
@@ -81,7 +81,10 @@ const TOOLS = {
       const r = await ps(`$c=New-Object -ComObject ADODB.Connection;$c.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';");$rs=$c.Execute(${q(sql)});$o=@();while(-not $rs.EOF){$o+=[pscustomobject]@{ruta=$rs.Fields.Item(0).Value;modificado=([datetime]$rs.Fields.Item(1).Value).ToString('yyyy-MM-dd HH:mm');kb=[math]::Round($rs.Fields.Item(2).Value/1KB)};$rs.MoveNext()};$o|ConvertTo-Json -Compress`);
       if (!r.ok) return { ok: false, error: r.err.slice(0, 300) };
       let rows = []; try { rows = JSON.parse(r.out || '[]'); } catch { /* none */ }
-      return { ok: true, archivos: Array.isArray(rows) ? rows : [rows] };
+      rows = Array.isArray(rows) ? rows : [rows];
+      // the index only covers the user folder: also look in his document folders (other drives, like E:)
+      const more = ctx.docFolders ? require('./docs').findByName(ctx.docFolders(), query, ext, limit).filter(x => !rows.some(r => r.ruta === x.ruta)) : [];
+      return { ok: true, archivos: [...rows, ...more].slice(0, Math.max(limit, 15)) };
     },
   },
   screenshot: {
