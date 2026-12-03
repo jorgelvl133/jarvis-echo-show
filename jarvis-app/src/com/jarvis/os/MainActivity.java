@@ -343,7 +343,7 @@ public class MainActivity extends Activity {
     private void applyStyle() {
         boolean j = styled(); android.content.SharedPreferences p = getSharedPreferences("voice", 0);
         // the player slows the sound by body(), so the engine renders that much higher and faster to land on pitch/rate
-        tts.setPitch(j ? p.getFloat("pitch", 0.8f) / body() : 1f); tts.setSpeechRate(j ? p.getFloat("rate", 0.86f) / body() : 1f);
+        tts.setPitch(j ? p.getFloat("pitch", 0.8f) / body() : 1f); tts.setSpeechRate(j ? p.getFloat("rate", 0.9f) / body() : 1f);
     }
     /** Playback speed of the styled voice: below 1 every resonance drops too (a bigger chest, less nasal), not just the pitch. */
     private float body() { return styled() ? getSharedPreferences("voice", 0).getFloat("body", 0.88f) : 1f; }
@@ -459,6 +459,7 @@ public class MainActivity extends Activity {
                     if (styled()) {
                         cutStyled(); tts.stop();
                         int gen = sayGen;
+                        parts = text.split("(?<=[.!?])\\s+"); // whole sentences only: a cut at ; or : breaks the melody
                         for (int i = 0; i < parts.length; i++)
                             tts.synthesizeToFile(parts[i], null, sayFile(gen, i), "fx:" + gen + ":" + i + ":" + (i == parts.length - 1 ? 1 : 0));
                         return;
@@ -479,7 +480,7 @@ public class MainActivity extends Activity {
             try {
                 o.put("engine", ttsEngine);
                 o.put("style", styled() ? "jarvis" : "normal");
-                o.put("pitch", getSharedPreferences("voice", 0).getFloat("pitch", 0.8f)).put("rate", getSharedPreferences("voice", 0).getFloat("rate", 0.86f)).put("body", body());
+                o.put("pitch", getSharedPreferences("voice", 0).getFloat("pitch", 0.8f)).put("rate", getSharedPreferences("voice", 0).getFloat("rate", 0.9f)).put("body", body());
                 JSONArray es = new JSONArray(), engines = new JSONArray();
                 for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0))
                     engines.put(r.serviceInfo.packageName);

@@ -9,8 +9,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * The "AI butler" sound for the spoken voice: a mature, warm speaker-like band (less top = less youthful),
- * a slightly moving doubled copy (the digital sheen) and a short metallic room. Works on 16-bit mono WAVs.
+ * The Jarvis sound for the spoken voice: chest-heavy, less nasal, a small soft room and a touch of warmth.
  */
 final class Fx {
     private Fx() { }
@@ -63,45 +62,60 @@ final class Fx {
         double w = 2 * Math.PI * f / rate, a = Math.sin(w) / (2 * 0.707), c = Math.cos(w);
         return norm((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a);
     }
-    private static double[] lowPass(double f, int rate) {
-        double w = 2 * Math.PI * f / rate, a = Math.sin(w) / (2 * 0.707), c = Math.cos(w);
-        return norm((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + a, -2 * c, 1 - a);
-    }
     private static double[] peak(double f, double q, double db, int rate) {
         double w = 2 * Math.PI * f / rate, a = Math.sin(w) / (2 * q), c = Math.cos(w), g = Math.pow(10, db / 40);
         return norm(1 + a * g, -2 * c, 1 - a * g, 1 + a / g, -2 * c, 1 - a / g);
     }
 
+    private static double[] lowShelf(double f, double db, int rate) {
+        double A = Math.pow(10, db / 40), w = 2 * Math.PI * f / rate, c = Math.cos(w), sq = 2 * Math.sqrt(A) * Math.sin(w) / 2 * Math.sqrt(2);
+        return norm(A * ((A + 1) - (A - 1) * c + sq), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sq),
+            (A + 1) + (A - 1) * c + sq, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sq);
+    }
+    private static double[] highShelf(double f, double db, int rate) {
+        double A = Math.pow(10, db / 40), w = 2 * Math.PI * f / rate, c = Math.cos(w), sq = 2 * Math.sqrt(A) * Math.sin(w) / 2 * Math.sqrt(2);
+        return norm(A * ((A + 1) + (A - 1) * c + sq), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sq),
+            (A + 1) - (A - 1) * c + sq, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sq);
+    }
+
+    /** Where speech ends: the last 20 ms window louder than -45 dB. The engine leaves ~0.7 s of silence after each sentence. */
+    private static int speechEnd(short[] in, int rate) {
+        int win = Math.max(1, rate / 50);
+        for (int s = (in.length / win - 1) * win; s >= 0; s -= win) {
+            double e = 0; for (int i = s; i < s + win && i < in.length; i++) e += (in[i] / 32768.0) * (in[i] / 32768.0);
+            if (10 * Math.log10(e / win + 1e-12) > -45) return Math.min(in.length, s + win);
+        }
+        return in.length;
+    }
+
+    // Tuned on the Echo's own voice with a test bench (scratch): no fixed-delay echoes (they ring like a robot),
+    // tone within ~4 dB of the natural voice: more chest, 3 dB less nasal, less air.
     static short[] process(short[] in, int rate) {
-        int tail = rate * 45 / 100, n = in.length + tail; // room tail + an unhurried pause between sentences
-        float[] x = new float[n];
-        for (int i = 0; i < in.length; i++) x[i] = in[i] / 32768f;
-        // 1) tone (frequencies before the player's slow-down): no rumble, chest warmth, the nasal honk (~1.1 kHz) and
-        //    boxiness (~2.2 kHz) carved out, only a touch of clarity, the bright top rolled off
-        biquad(x, highPass(85, rate));
-        biquad(x, peak(190, 0.8, 4, rate));
-        biquad(x, peak(1100, 1.4, -5, rate));
-        biquad(x, peak(2200, 2.0, -2, rate));
-        biquad(x, peak(3400, 1.2, 1.5, rate));
-        biquad(x, lowPass(8000, rate));
-        // 2) digital sheen: a copy 16-20 ms late whose delay drifts slowly (light chorus)
+        int n = speechEnd(in, rate) + rate * 3 / 10; // a natural 0.3 s pause between sentences (the room fades inside it)
         float[] y = new float[n];
-        for (int i = 0; i < n; i++) {
-            double d = (0.018 + 0.002 * Math.sin(2 * Math.PI * 0.6 * i / rate)) * rate, j = i - d;
-            int k = (int) Math.floor(j); double fr = j - k;
-            float late = k >= 0 && k + 1 < n ? (float) (x[k] * (1 - fr) + x[k + 1] * fr) : 0f;
-            y[i] = x[i] + 0.2f * late;
+        for (int i = 0; i < n && i < in.length; i++) y[i] = in[i] / 32768f;
+        // 1) tone (frequencies before the player's slow-down)
+        biquad(y, highPass(70, rate));
+        biquad(y, lowShelf(200, 4, rate));      // chest
+        biquad(y, peak(450, 1.2, -1.5, rate));  // less mud
+        biquad(y, peak(1050, 1.0, -3, rate));   // less nose
+        biquad(y, peak(2800, 1.1, 1.5, rate));  // clear words
+        biquad(y, highShelf(6500, -4, rate));   // less hiss: an older voice
+        // 2) a small soft room: four damped combs at unrelated lengths + two allpasses, mostly dry
+        float[] wet = new float[n];
+        for (double ms : new double[] { 29.7, 37.1, 41.1, 43.7 }) {
+            int len = (int) Math.round(ms * rate / 1000); float[] buf = new float[len]; int p = 0; float lp = 0;
+            for (int i = 0; i < n; i++) { float o = buf[p]; lp = o * 0.6f + lp * 0.4f; buf[p] = y[i] + lp * 0.55f; wet[i] += o * 0.25f; p = (p + 1) % len; }
         }
-        // 3) a small hard room: two feedback combs, mostly dry
-        int[] lens = { (int) (0.023 * rate), (int) (0.031 * rate) };
-        float[] room = new float[n];
-        for (int len : lens) {
-            float[] buf = new float[len]; int p = 0;
-            for (int i = 0; i < n; i++) { float o = buf[p]; buf[p] = y[i] + o * 0.35f; room[i] += o; p = (p + 1) % len; }
+        for (double ms : new double[] { 5, 1.7 }) {
+            int len = (int) Math.round(ms * rate / 1000); float[] buf = new float[len]; int p = 0;
+            for (int i = 0; i < n; i++) { float bo = buf[p], v = wet[i] + bo * 0.5f; buf[p] = v; wet[i] = bo - v * 0.5f; p = (p + 1) % len; }
         }
+        // 3) a touch of warmth (soft saturation), then peak at about -1 dB
+        double k = 1.5, tk = Math.tanh(k);
         float max = 1e-6f;
-        for (int i = 0; i < n; i++) { y[i] += room[i] * 0.06f; max = Math.max(max, Math.abs(y[i])); }
-        float g = 0.89f / max; // peak at about -1 dB
+        for (int i = 0; i < n; i++) { y[i] = (float) (Math.tanh((y[i] + wet[i] * 0.1f) * k) / tk); max = Math.max(max, Math.abs(y[i])); }
+        float g = 0.89f / max;
         short[] out = new short[n];
         for (int i = 0; i < n; i++) out[i] = (short) Math.round(Math.max(-1f, Math.min(1f, y[i] * g)) * 32767);
         return out;
